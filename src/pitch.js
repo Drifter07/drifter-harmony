@@ -1,0 +1,316 @@
+// Offline, monophonic analysis. Time is always measured in seconds from sample 0.
+(() => {
+  'use strict';
+
+  const LOW_HZ = 53, HIGH_HZ = 1200;
+
+  // A short windowed sinc before decimation keeps bright upper partials from
+  // folding down into the vocal range. Remove DC and pad both ends with silence.
+  function prepare(input, sampleRate) {
+    const stride = Math.max(1, Math.floor(sampleRate / 8000));
+    const rate = sampleRate / stride;
+    const pad = Math.ceil(0.035 * rate);
+    const signal = new Float32Array(Math.ceil(input.length / stride) + 2 * pad);
+    const radius = 5 * stride;
+    const kernel = new Float64Array(2 * radius + 1);
+    const cutoff = Math.min(0.42, 3250 / sampleRate);
+    let sum = 0;
+    for (let k = -radius; k <= radius; k++) {
+      const w = 0.54 + 0.46 * Math.cos(Math.PI * k / radius);
+      const sinc = k ? Math.sin(2 * Math.PI * cutoff * k) / (Math.PI * k) : 2 * cutoff;
+      sum += kernel[k + radius] = sinc * w;
+    }
+    const alpha = 1 - Math.exp(-2 * Math.PI * 40 / rate);
+    let dc = 0;
+    for (let i = 0, j = pad; i < input.length; i += stride, j++) {
+      let x = 0;
+      const end = Math.min(i + radius, input.length - 1);
+      for (let k = Math.max(0, i - radius); k <= end; k++) {
+        x += input[k] * kernel[k - i + radius];
+      }
+      x /= sum;
+      if (!Number.isFinite(x)) x = 0;
+      dc += alpha * (x - dc);
+      signal[j] = x - dc;
+    }
+    const power = new Float64Array(signal.length + 1);
+    for (let i = 0; i < signal.length; i++) power[i + 1] = power[i] + signal[i] ** 2;
+    return { signal, power, pad, rate };
+  }
+
+  // Normalized square difference, using equal length windows centered about
+  // the same instant for all trial periods. Keep competing peaks for tracking.
+  function peaks(data, center, corr) {
+    const { signal, power, rate } = data;
+    const width = Math.round(0.026 * rate);
+    const lo = Math.max(2, Math.floor(rate / HIGH_HZ));
+    const hi = Math.ceil(rate / LOW_HZ);
+    for (let lag = lo - 1; lag <= hi + 1; lag++) {
+      const start = center - ((width + lag) >> 1);
+      const end = start + width;
+      let dot = 0;
+      for (let j = start; j < end; j++) dot += signal[j] * signal[j + lag];
+      const energy = power[end] - power[start] + (power[end + lag] - power[start + lag]);
+      corr[lag] = 2 * dot / (energy + 1e-16);
+    }
+
+    const found = [];
+    let best = 0;
+    for (let k = lo; k <= hi; k++) {
+      const a = corr[k - 1], b = corr[k], c = corr[k + 1];
+      if (b < 0.41 || b < a || b <= c) continue;
+      // Cosine interpolation is exact on a stable sinusoid. In particular it
+      // avoids preferring an integer double-period over a half-sample peak.
+      const omega = Math.acos(Math.max(-0.95, Math.min(1, (a + c) / (2 * b))));
+      const d = omega < 0.01 ? 0.5 * (a - c) / (a + c - 2 * b)
+        : Math.atan((c - a) / (2 * b * Math.sin(omega))) / omega;
+      const period = k + d;
+      const confidence = Math.min(1, b / Math.cos(omega * d));
+      if (confidence < 0.48) continue;
+      best = Math.max(best, confidence);
+      found.push({ period, confidence });
+    }
+    const candidates = [];
+    for (const peak of found) {
+      if (peak.confidence < best - 0.17) continue;
+      // Short periods can be poorly resolved at this sample rate. Refine
+      // against a nearby higher multiple if its match is still strong.
+      let lag = peak.period;
+      const mult = Math.min(5, Math.floor(rate * 0.006 / lag));
+      if (mult > 1) {
+        const other = found.find(p => Math.abs(p.period - lag * mult) < 0.7 &&
+          p.confidence >= peak.confidence - 0.1);
+        if (other) lag = other.period / mult;
+      }
+      const midi = 69 + 12 * Math.log2(rate / (440 * lag));
+      const confidence = peak.confidence;
+      const preference = 0.04 * Math.log2(peak.period / (candidates[0]?.period || peak.period));
+      candidates.push({ midi, confidence, period: peak.period, score: confidence - 0.6 - preference });
+    }
+    return candidates;
+  }
+
+  // A path through both voiced and unvoiced candidates avoids isolated octave
+  // flips without quantizing the singer's pitch, portamento or vibrato.
+  function track(data, frames, hop) {
+    const { rate, pad } = data;
+    const levels = frames.map(f => f.rms).sort((a, b) => a - b);
+    const gate = Math.max(1e-5, levels[Math.floor(0.98 * levels.length)] * 0.004);
+    const corr = new Float64Array(Math.ceil(rate / LOW_HZ) + 2);
+    let previous = [{ midi: null, total: 0 }];
+    for (let i = 0; i < frames.length; i++) {
+      const curr = frames[i].rms >= gate ? peaks(data, pad + Math.round(i * hop * rate), corr) : [];
+      curr.push({ midi: null, confidence: 0, score: 0 });
+      for (const p of curr) {
+        p.total = -Infinity;
+        for (const q of previous) {
+          const cost = p.midi == null || q.midi == null
+            ? (p.midi === q.midi ? 0 : 0.1)
+            : Math.min(0.29, Math.abs(p.midi - q.midi) * 0.037);
+          const total = q.total + p.score - cost;
+          if (total > p.total) {
+            p.total = total;
+            p.parent = q;
+          }
+        }
+      }
+      previous = curr;
+    }
+    let selected = previous.reduce((a, b) => a.total > b.total ? a : b);
+    for (let i = frames.length - 1; i >= 0; i--) {
+      frames[i].midi = selected.midi;
+      frames[i].confidence = selected.confidence;
+      selected = selected.parent;
+    }
+  }
+
+  // Reject isolated, weak pitches far outside the nearby singer's register.
+  // This helps in pauses with a resonant room or a faint backing part. Keep
+  // quiet notes that are strongly periodic or reach the foreground themselves.
+  function removeBackground(frames, hop) {
+    const radius = Math.round(1.5 / hop);
+    const keep = frames.map((f, i) => {
+      if (f.midi == null || f.confidence > 0.96) return true;
+      let loud = 0;
+      for (let j = Math.max(0, i - radius); j < Math.min(frames.length, i + radius); j++) {
+        const g = frames[j];
+        if (g.confidence < 0.85 || g.rms < 3.5 * f.rms) continue;
+        if (Math.abs(f.midi - g.midi) < 10.5) return true;
+        loud++;
+      }
+      return loud < 8;
+    });
+    frames.forEach((f, i) => {
+      if (!keep[i]) {
+        f.midi = null;
+        f.confidence = 0;
+      }
+    });
+  }
+
+  // Evaluate how much a frame tells us about the held pitch, not how audible
+  // it is. Glides can be loud and very periodic, but have no sustained center.
+  // Never overwrite the measured pitch: the renderer still needs every bend.
+  function evidence(run, hop) {
+    const support = Math.round(0.05 / hop);
+    const context = Math.round(0.22 / hop);
+    const flank = Math.max(1, Math.round(0.03 / hop));
+    const weights = run.map((f, i) => {
+      let peak = f.rms || 0, count = 0;
+      let low = f.midi, high = f.midi, movement = 0, step = 0;
+      const first = Math.max(0, Math.min(i - context, run.length - 1 - 2 * context));
+      for (let j = first; j <= Math.min(first + 2 * context, run.length - 1); j++) {
+        if (Math.abs(i - j) <= context) peak = Math.max(peak, run[j].rms || 0);
+        if (Math.abs(i - j) <= support && Math.abs(f.midi - run[j].midi) <= 0.39) count++;
+        low = Math.min(low, run[j].midi);
+        high = Math.max(high, run[j].midi);
+        const jump = j > first ? Math.abs(run[j].midi - run[j - 1].midi) : 0;
+        movement += jump;
+        step = Math.max(step, jump);
+      }
+      const dwell = Math.min(1, Math.max(0.15, (count * hop - 0.025) / 0.04));
+      const salience = peak ? Math.min(1, (f.rms ?? peak) / (peak * 0.45)) : 1;
+      const quality = Math.max(0.1, Math.min(1, ((f.confidence ?? 1) - 0.55) / 0.4));
+      // Broad vibrato can dwell for a while at both extremes. Look for
+      // smooth repeated reversals in a narrow register, not stepped trills.
+      const vibrato = high - low < 2.4 && movement > 5 && step < 45 * hop;
+      const before = f.midi - run[Math.max(0, i - flank)].midi;
+      const after = run[Math.min(run.length - 1, i + flank)].midi - f.midi;
+      const glide = before * after > 0 && Math.min(Math.abs(before), Math.abs(after)) > 0.26 &&
+        high - low > 2.4 && movement < 1.35 * (high - low);
+      return quality * salience * (vibrato ? 0.5 : dwell * dwell * (glide ? 0.08 : 1));
+    });
+
+    // An isolated low-confidence octave flip with an immediate return is
+    // unlikely to be a note. A strong, clearly articulated leap still counts.
+    for (let i = 1; i < run.length; i++) {
+      const jump = Math.abs(run[i].midi - run[i - 1].midi);
+      if (Math.min(Math.abs(jump - 12), Math.abs(jump - 19)) > 1.2) continue;
+      let end = i, quality = 0;
+      while (end < run.length && (end - i) * hop < 0.15 && Math.abs(run[end].midi - run[i].midi) < 1.5) {
+        quality += run[end].confidence ?? 1;
+        end++;
+      }
+      if (end < run.length && Math.abs(run[end].midi - run[i - 1].midi) < 1.5 &&
+          quality / (end - i) < 0.9) weights.fill(0, i, end);
+    }
+    return weights;
+  }
+
+  // A short, cleanly stepped note deserves a lower change cost than a
+  // semitone crossing during a vowel. Check for stable pitch on both sides.
+  function boundaryCost(run, start, hop) {
+    if (start <= 0) return 0;
+    if (run[start].t - run[start - 1].t > 1.5 * hop) return 1.8;
+    if (Math.abs(run[start].midi - run[start - 1].midi) > 0.55) {
+      const before = run[start - 1].midi, after = run[start].midi;
+      let stable = true;
+      for (let k = 1; k <= Math.round(0.03 / hop); k++) {
+        if (Math.abs(before - run[start - 1 - k].midi) > 0.28 ||
+            Math.abs(after - run[start + k].midi) > 0.28) stable = false;
+      }
+      if (stable) return 2.6;
+    }
+    return 4.7;
+  }
+
+  // Fit stable notes to each phrase. For every target pitch, compare continuing
+  // the current note against starting a new one MIN frames ago. Each new note
+  // costs extra, so vibrato stays in the frame data without fragmenting notes.
+  function segment(run, hop, duration, notes) {
+    const MIN = Math.max(2, Math.round(0.07 / hop));
+    if (run.length < MIN) return;
+    const pitches = run.map(f => f.midi);
+    const low = Math.floor(Math.min(...pitches));
+    const size = Math.ceil(Math.max(...pitches)) - low + 1;
+    const costs = new Float64Array(size).fill(Infinity);
+    const recent = new Float64Array(size);
+    const paths = Array(size).fill(null);
+    const optimum = [{ cost: 0, end: 0 }];
+    const weights = evidence(run, hop);
+    // A capped absolute error favors the singer's median instead of pulling
+    // the note toward an initial overshoot.
+    const error = (i, target) => Math.min(Math.abs(run[i].midi - target), 1.6) * weights[i] * hop / 0.01;
+    for (let i = 0; i < run.length; i++) {
+      const start = i + 1 - MIN;
+      const penalty = optimum[start] ? boundaryCost(run, start, hop) : Infinity;
+      let best = 0;
+      for (let j = 0; j < size; j++) {
+        const e = error(i, low + j);
+        recent[j] += e;
+        if (start > 0) recent[j] -= error(start - 1, low + j);
+        costs[j] += e;
+        if (optimum[start] && costs[j] > optimum[start].cost + penalty + recent[j]) {
+          paths[j] = optimum[start];
+          costs[j] = optimum[start].cost + penalty + recent[j];
+        }
+        if (costs[j] < costs[best]) best = j;
+      }
+      if (start >= 0) optimum[i + 1] = { cost: costs[best], end: i + 1, midi: best + low, parent: paths[best] };
+    }
+
+    let node = optimum[run.length];
+    const phrase = [];
+    while (node.end) {
+      let from = node.parent.end, to = node.end - 1;
+      // Do not force a distant scoop or long release onto the target chord.
+      const anchored = i => Math.abs(run[i].midi - node.midi) < 1.1 && weights[i] >= 0.2;
+      let left = from, right = to;
+      while (left <= right && !anchored(left)) left++;
+      while (right >= left && !anchored(right)) right--;
+      if (left <= right) {
+        while (left > from && Math.abs(run[left - 1].midi - node.midi) <= 2) left--;
+        while (right < to && Math.abs(run[right + 1].midi - node.midi) <= 2) right++;
+        from = left;
+        to = right;
+      }
+      if (to - from + 1 < MIN) { node = node.parent; continue; }
+      const first = run[from];
+      const last = run[to];
+      const start = Math.max(0, (Math.round(first.t / hop) - 0.5) * hop);
+      const end = Math.min(duration, (Math.round(last.t / hop) + 0.5) * hop);
+      if (end > start) phrase.push({ start, end, midi: node.midi });
+      node = node.parent;
+    }
+    notes.push(...phrase.reverse());
+  }
+
+  function segmentFrames(frames, hop = 0.01, duration = frames.length * hop) {
+    if (!Number.isFinite(hop) || hop <= 0 || !Number.isFinite(duration)) {
+      throw new RangeError(tr('Invalid pitch frame time.','无效的音高帧时间'));
+    }
+    const notes = [];
+    let run = [];
+    for (const f of frames) {
+      if (!Number.isFinite(f.midi) || f.midi < 0 || f.midi > 127 ||
+          !Number.isFinite(f.t) || f.t < 0 || f.t >= duration) continue;
+      if (run.length && f.t - run[run.length - 1].t > 0.035 + hop) {
+        segment(run, hop, duration, notes);
+        run = [];
+      }
+      run.push(f);
+    }
+    segment(run, hop, duration, notes);
+    return notes;
+  }
+
+  function analyze(samples, sampleRate) {
+    if (!Number.isFinite(sampleRate) || sampleRate < 4000) throw new Error(tr('Use a sample rate of at least 4 kHz.','请使用采样率至少为 4 kHz 的音频'));
+    const frames = [], hop = 0.01;
+    if (!samples.length) return { frames, notes: [], hop };
+    const data = prepare(samples, sampleRate);
+    const { power, rate, pad } = data;
+    const duration = samples.length / sampleRate;
+    const half = Math.round(rate * hop);
+    for (let i = 0; i * hop < duration; i++) {
+      const center = pad + Math.round(i * hop * rate);
+      const rms = Math.sqrt((power[center + half] - power[center - half]) / (2 * half));
+      frames.push({ t: i * hop, midi: null, confidence: 0, rms });
+    }
+    track(data, frames, hop);
+    removeBackground(frames, hop);
+    return { frames, notes: segmentFrames(frames, hop, duration), hop };
+  }
+
+  globalThis.HarmonyPitch = { analyze, segmentFrames };
+})();

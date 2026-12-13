@@ -1,0 +1,12 @@
+{
+  "name": "drifter-harmony",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A bilingual vocal harmony studio that runs in the browser.",
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "node --test",
+    "release": "node --test && node build.cjs"
+  },
+  "engines": { "node": ">=22" }
+}
