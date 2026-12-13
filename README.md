@@ -1,5 +1,7 @@
 # Drifter Harmony
 
+[Open Drifter Harmony](https://drifter-harmony.vercel.app/) · [更新记录](CHANGELOG.md)
+
 Record a melody, hear it arranged for six voices, and practice any part at your own pace. Drifter Harmony runs in a browser. It opens in English and remembers your choice of English or 简体中文.
 
 ## Try it
