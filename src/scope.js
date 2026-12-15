@@ -5,7 +5,7 @@ function paintMix(){
   $('blend').setAttribute('aria-pressed',!mix.raw);
   for(const id of ['harmony','room','width']){
     const slider=$(id);
-    slider.value=mix[id];slider.style.setProperty('--v',mix[id]+'%');
+    slider.value=mix[id];slider.setAttribute('aria-valuetext',mix[id]+'%');slider.style.setProperty('--v',mix[id]+'%');
     $(id+'Value').textContent=mix[id]+'%';
   }
 }
@@ -68,7 +68,7 @@ function inspectPart(){
 }
 function drawSolo(){
   const curve=readings.get(inspecting);
-  if(!curve)return;
+  if(!curve||$('details').hidden)return;
   const i=player.mix.solo,lane=lanes[i],w=score.clientWidth-2*edge,h=lane.clientHeight;
   const notes=project.notes[i].map(n=>n.midi);
   if(!notes.length || w<=0 || h<=0)return;
@@ -106,6 +106,10 @@ function readMeter(t,chord){
   if($('needle').hidden===pitched)$('needle').hidden=!pitched;
   writeLabel('cents',pitched?(cents>0?'+':'')+cents+' ct':'— ct');
   writeLabel('chordName',chord?chord.name:'—');
+  writeLabel('pitchNote',$('liveNote').textContent);
+  writeLabel('pitchHz',$('liveHz').textContent);
+  writeLabel('pitchChord',chord?' / '+chord.name+tr('',' 和弦'):'');
+  if($('details').hidden)return;
   for(const [ch,l] of ['L','R'].entries()){
     let peak=0;
     if(player.master && player.playing){
@@ -165,9 +169,9 @@ function drawAnalysis(canvas){
     else c.lineTo(x,y(f.midi));
     prev=f.midi;
   }
-  c.strokeStyle='#d7ff67';c.lineJoin='round';c.lineWidth=1.9;c.shadowColor='#b5ff26';c.shadowBlur=7;c.stroke();
+  c.strokeStyle=colors[0];c.lineJoin='round';c.lineWidth=1.9;c.shadowColor=colors[0];c.shadowBlur=7;c.stroke();
   c.shadowBlur=0;
-  c.fillStyle='#d5fc7d';
+  c.fillStyle=colors[0];
   c.font='bold 10px Menlo,monospace';
   let prevX=-45;
   for(const n of project.notes[0]){

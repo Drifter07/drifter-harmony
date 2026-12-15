@@ -21,15 +21,29 @@ function closePanel(){
   if(cleanup)cleanup();
   player.stopPreview();
   cleanup=null;
+  if(!panel.open)return;
+  // Release modal focus and audio immediately, but keep the outgoing frame
+  // intact during the native dialog's fade. A new panel owns its own nodes.
+  const previous=content.firstElementChild;
   panel.close();
-  panel.classList.remove('publishing','noMix');
-  content.replaceChildren();
+  panel.inert=true;
+  const clear=()=>{
+    if(panel.open||content.firstElementChild!==previous)return;
+    panel.classList.remove('publishing','noMix');
+    content.replaceChildren();
+  };
+  const fade=panel.getAnimations?.().find(animation=>animation.transitionProperty==='opacity');
+  if(fade)fade.finished.then(clear,clear);
+  else clear();
 }
 function showPanel(title,html,wide=false) {
   closePanel();
+  panel.classList.remove('publishing','noMix');
+  content.style.removeProperty('--color');
   $('paneltitle').textContent=title;
   content.innerHTML=html;
   panel.classList.toggle('wide',wide);
+  panel.inert=false;
   panel.showModal();
 }
 $('close').onclick=closePanel;
@@ -63,13 +77,18 @@ const styleLabel={
 };
 function refreshProjectTitle(){
   const labels={
-    '示例':tr('Demo','示例'),'录音':tr('Recording','录音'),'导入':tr('Import','导入'),
+    '示例':tr('Synth demo','合成示例'),'录音':tr('Recording','录音'),'导入':tr('Import','导入'),
     '曲线试听':tr('Contour','曲线试听'),'作品':tr('Project','作品')
   };
   if(project.defaultTitle){
     project.title=project.kind==='示例'?tr('Summer Echoes','夏夜回声'):tr('My vocal','我的清唱');
   }
-  $('title').textContent=project.title;
+  const demo=project.defaultTitle && project.kind==='示例';
+  const title=$('title');
+  title.textContent=demo?'Summer Echoes':project.title;
+  title.lang=/[\u3400-\u9fff]/.test(title.textContent)?'zh-CN':'en';
+  title.classList.toggle('long',title.textContent.length>(title.lang==='en'?23:10));
+  $('subtitle').hidden=!demo||currentLocale!=='zh';
   $('kind').textContent=labels[project.kind]||project.kind;
   document.title=project.title+' · Drifter Harmony';
 }
@@ -97,6 +116,7 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
   authored=score,chartMix,mode=score?'chart':'bloom',tune=mode==='bloom',keep=false,linked=false}={}) {
   if(busy)return;
   const prior=project;
+  $('loadIssue').hidden=true;
   const resume=keep && player.playing;
   player.pause();updatePlay();
   const speed=keep?player.speed:1, previous=player.offset;
@@ -137,11 +157,12 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
       linked,autoKey:mode==='chart'?(keep?prior.autoKey:result.key):result.key};
     project.defaultTitle=keep?prior.defaultTitle:kind==='示例'||kind==='录音';
     refreshProjectTitle();
-    $('total').textContent=timeLabel(project.duration);
+    $('total').textContent=timeLabel(project.duration,!Number.isInteger(project.duration));
+    setDuration(project.duration);
     showStyle();
     $('speed').value=String(speed);
     const ghost=takeSession?dockTake():null;
-    fillBars();updateMix();layout();
+    fillBars();drawSelection();updateMix();layout();
     if(ghost)await revealTake(ghost);
     if(keep) hint(styleLabel[mode]+' · '+keyName(result.key)+' · '+project.chords.length+tr(project.chords.length===1?' chord':' chords',' 段和弦'));
     else if(kind==='录音')hint(tr('Five harmonies ready · ','已生成五个声部 · ')+keyName(result.key)+tr(' · Press Space to play',' · 空格播放'));
@@ -151,7 +172,8 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
     if(takeSession){takeError(takeSession,err.message);}
     else if(prior){
       showStyle();
-      toast(err.message);
+      if(!keep)showImportIssue(err.message);
+      else toast(err.message);
     }else{
       showPanel(tr('Could not open project','未能打开作品'),`<p id="loadError"></p><button id="retry" class="primary">${tr('Load demo','打开内置示例')}</button>`);
       $('loadError').textContent=err.message;
@@ -165,7 +187,12 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
 }
 function updatePlay(){
   cancelAnimationFrame(frameId);
-  $('play').innerHTML=svg(player.playing?'pause':'play');
+  const glyph=player.playing?'pause':'play';
+  if($('play').dataset.glyph!==glyph){
+    $('play').dataset.glyph=glyph;
+    $('play').innerHTML=svg(glyph);
+    reveal($('play').firstElementChild,[{opacity:.2,scale:'.54'},{opacity:1,scale:'1'}],240);
+  }
   $('play').setAttribute('aria-label',player.playing?tr('Pause','暂停'):tr('Play','播放'));
   if($('scorePlay'))$('scorePlay').textContent=player.playing?tr('Pause','暂停'):tr('Play','播放');
   const tick=()=>{
@@ -328,7 +355,7 @@ async function compareSlides(){
     player.swapPair(tracks);
     p.tracks=changed.tracks;
     p.linked=linked;
-    showStyle();inspectPart();
+    showStyle();inspectPart();refreshGraphic();
     hint(linked?tr('Linked slides · Press H for original','协同滑音 · 按 H 对照原版'):tr('Original slides · Press H for linked','原版滑音 · 按 H 对照协同'));
   }catch(e){toast(e.message);}
   finally{busy=false;$('studio').inert=false;}
@@ -364,7 +391,16 @@ $('tune').onclick=async()=>{
   }catch(err){toast(err.message);}
   finally{showBusy();if(playing)player.play();updatePlay();}
 };
-$('import').onclick=()=>$('file').click();
+function showImportIssue(message){
+  $('issueText').textContent=message;
+  $('loadIssue').hidden=false;
+  $('loadIssue').scrollIntoView({block:'nearest'});
+}
+$('dismissIssue').onclick=()=>{
+  $('loadIssue').hidden=true;
+  $('import').focus({preventScroll:true});
+};
+$('chooseAgain').onclick=$('import').onclick=()=>$('file').click();
 async function importFile(file){
   if(!file || busy || panel.open||takeSession)return;
   if(/\.html?$/i.test(file.name)){
@@ -372,7 +408,7 @@ async function importFile(file){
       if(file.size>24000000)throw Error(tr('This project file is too large.','互动文件过大。'));
       const loaded=await readSession((await file.text()).trim());
       return await openProject(loaded);
-    }catch(e){toast(tr('Could not read this file. Choose an interactive Drifter Harmony project.','无法读取互动作品，请确认文件来自 Drifter Harmony。'));return;}
+    }catch(e){showImportIssue(tr('Could not read this file. Choose an interactive Drifter Harmony project.','无法读取互动作品，请确认文件来自 Drifter Harmony。'));return;}
   }
   if(file&&!busy&&!panel.open) openProject({source:file,title:file.name.replace(/\.[^.]+$/,'').slice(0,60)||tr('My vocal','我的清唱'),kind:'导入',...nextTake()});
 }
@@ -396,12 +432,17 @@ document.addEventListener('keydown',e=>{
     }
     return;
   }
-  if(panel.open||busy||!project||e.ctrlKey||e.altKey||e.metaKey||e.repeat||
-     ['SELECT','INPUT','TEXTAREA'].includes(e.target.tagName))return;
+  if(panel.open||busy||!project||e.isComposing||e.ctrlKey||e.altKey||e.metaKey||e.repeat)return;
+  if(e.target.matches('select,textarea,input:not([type=range]),[contenteditable]'))return;
+  if(e.code==='KeyF'){focusMode(!$('studio').classList.contains('theater'));return;}
+  if(e.code==='Escape'&&$('studio').classList.contains('theater')){focusMode(false);return;}
+  if(e.code==='KeyV'){setView(isDisc()?'ribbon':'disc');return;}
+  if(e.target.tagName==='INPUT')return;
   if(e.code==='Space'){
     if(e.target.tagName==='BUTTON'&&e.target.matches(':focus-visible')&&e.target.id!=='play')return;
     e.preventDefault();togglePlay();
   }else if(e.code==='KeyH')compareSlides();
+  else if(e.code==='KeyL')$('repeat').click();
   else if(/^[0-5]$/.test(e.key))togglePart(Number(e.key));
 });
 
@@ -411,16 +452,21 @@ $('range').onclick=()=>{
   const end=player.loop?.[1]??Math.min(max,start+4);
   showPanel(tr('Loop selection','循环选段'),`
     <p>${tr('Set the start and end in seconds or choose a phrase in the score to practice.','选择要反复跟唱的起止时间，单位为秒。你也可以在乐谱里直接选一句来练。')}</p>
-    <label class="field">${tr('Start','开始')}<input type="number" id="a" min="0" max="${max}" step=".01"></label>
+    <label class="field">${tr('Start','开始')}<input type="number" id="a" aria-describedby="rangeInfo" min="0" max="${max}" step=".01"></label>
     <input type="range" aria-label="${tr('Adjust start time','调整开始时间')}" id="ar" min="0" max="${max}" step=".01">
-    <label class="field">${tr('End','结束')}<input type="number" id="b" min="0" max="${max}" step=".01"></label>
+    <label class="field">${tr('End','结束')}<input type="number" id="b" aria-describedby="rangeInfo" min="0" max="${max}" step=".01"></label>
     <input type="range" aria-label="${tr('Adjust end time','调整结束时间')}" id="br" min="0" max="${max}" step=".01">
-    <p id="rangeInfo"></p>
+    <p id="rangeInfo" role="status"></p>
     <div class="footbuttons"><button class="outline" id="clearLoop">${tr('Stop loop','取消循环')}</button><button class="primary" id="startLoop">${tr('Play loop','循环播放')}</button></div>`);
   const valid=()=>{
     const a=$('a').valueAsNumber, b=$('b').valueAsNumber;
     const okay=a>=0 && b<=max+.0051 && b-a>=.199;
     $('rangeInfo').textContent=okay?tr('Selection ','选段时长 ')+(b-a).toFixed(2)+tr(' s',' 秒'):tr('Select at least 0.2 seconds within the recording.','请选取录音内至少 0.2 秒的片段。');
+    for(const id of ['a','b']){
+      const slider=$(id+'r');
+      slider.style.setProperty('--v',100*slider.valueAsNumber/max+'%');
+      $(id).setAttribute('aria-invalid',!okay);
+    }
     $('startLoop').disabled=!okay;
   };
   ['a','b'].forEach((id,i)=>{
@@ -445,16 +491,21 @@ const lessons=()=>[
   tr('This part comes in later. Listen to the lead through the rests and join on the next note.','自由声部会晚一点进入。在留白处听主唱，等到下一个音出现再接进去。')
 ];
 function highlightScore(t){
-  if(!$('phrases'))return;
+  if(!panel.open||!$('phrases'))return;
   const idx=currentIndex(project.notes[focusTrack],t);
   const current=project.notes[focusTrack][idx];
   const active=$('phrases').querySelector('.chip.active');
-  if(active && Number(active.dataset.index)===idx)return;
-  active?.classList.remove('active');
-  if(!current)return;
-  const next=$('phrases').querySelector(`[data-index="${idx}"]`);
-  if(next)next.classList.add('active');
-  $('noteInfo').textContent=describe(current,focusTrack);
+  if(!current&&!active)return;
+  const next=Number(active?.dataset.index)===idx?active:$('phrases').querySelector(`[data-index="${idx}"]`);
+  if(active!==next){
+    active?.classList.remove('active');
+    active?.removeAttribute('aria-current');
+    next?.classList.add('active');
+    next?.setAttribute('aria-current','true');
+    if(current)$('noteInfo').textContent=describe(current,focusTrack);
+  }
+  // Follow the transport through seeks, pauses and speed changes.
+  if(next&&current)next.style.setProperty('--elapsed',clamp((t-current.start)/(current.end-current.start),0,1));
 }
 function phraseGroups(melody) {
   const groups=[];
@@ -558,12 +609,13 @@ $('export').onclick=()=>{
   const active=player.mix.raw?[tr('Dry','原声')]:names.filter((_,i)=>trackGain(player.mix,i)>0);
   player.pause();updatePlay();
   showPanel(tr('Export','导出作品'),`
-    <button id="cover" title="${tr('Play or pause master preview','播放或暂停成品预览')}" aria-label="${tr('Play or pause master preview','播放或暂停成品预览')}"></button>
+    <button id="cover" disabled aria-pressed="false" title="${tr('Play or pause master preview','播放或暂停成品预览')}" aria-label="${tr('Play or pause master preview','播放或暂停成品预览')}"></button>
     <p id="selection"></p>
     <section class="delivery" id="delivery">
       <div class="listen">
-      <h3 id="releaseStatus">${tr('Rendering master…','正在渲染成品…')}</h3>
+      <h3 id="releaseStatus" aria-live="polite">${tr('Rendering master…','正在渲染成品…')}</h3>
       <div id="masterValues"></div>
+      <progress max="1" aria-labelledby="releaseStatus"></progress>
       <audio controls preload="metadata" id="masterAudio" hidden></audio>
       <div class="outputFiles">
         <button class="primary" id="movie" disabled>${tr('Vertical MP4','竖屏 MP4')}</button>
@@ -583,6 +635,7 @@ $('export').onclick=()=>{
   panel.classList.toggle('noMix',!active.length);
   $('selection').textContent=active.length?(active.length===6?tr('All six parts active','六个声部全部开启'):active.join(tr(', ','、')))+tr(' · Automatic fade and loudness adjustment',' · 自动收尾与响度调整'):tr('Turn on a part and raise its volume to export a mix.','请先开启声部并调高音量，再导出混音。');
   const preview=$('masterAudio'),status=$('releaseStatus'),save=$('releaseWave');
+  const delivery=$('delivery'),cover=$('cover'),progress=delivery.querySelector('progress');
   const movie=$('movie'),bundle=$('bundle');
   if(player.mix.raw)$('packageInfo').textContent=tr('Switch from Dry to Mix to export the full package.','当前为原声对照。请切回合唱后打包。');
   let audition,closed=false,cancel,frame,film;
@@ -591,9 +644,16 @@ $('export').onclick=()=>{
     cancel?.abort();
     cancelAnimationFrame(frame);
     preview.pause();
-    if(audition)URL.revokeObjectURL(audition);
+    if(audition){
+      // WebKit can still be reading metadata when the panel starts closing.
+      // Detach the audio and stop pending reads before releasing its blob.
+      preview.removeAttribute('src');
+      preview.load();
+      setTimeout(()=>URL.revokeObjectURL(audition),1000);
+    }
   };
-  $('delivery').hidden=!active.length;
+  delivery.hidden=!active.length;
+  delivery.setAttribute('aria-busy',Boolean(active.length));
   $('saveWave').disabled=!active.length;
   const mix=structuredClone(player.mix), tracks=audibleTracks();
   const render=active.length?mixChannels(tracks,mix):null;
@@ -609,13 +669,15 @@ $('export').onclick=()=>{
     }
     preview.src=audition=URL.createObjectURL(file);
     preview.hidden=false;
+    delivery.setAttribute('aria-busy','false');
     save.disabled=false;
     save.onclick=()=>download(file,tr('Master.wav','成品.wav'));
     const view=portrait(project,tracks,mix,result);
     const highlight=project.notes[0].reduce((a,b)=>b.midi+Math.min(1,b.end-b.start)*4>a.midi+Math.min(1,a.end-a.start)*4?b:a);
     view.draw(clamp((highlight.start+highlight.end)/2-result.start,0,result.end-result.start));
-    $('cover').append(view.canvas);
-    $('cover').onclick=()=>{
+    cover.append(view.canvas);
+    cover.disabled=false;
+    cover.onclick=()=>{
       if(cancel)return;
       if(preview.paused)preview.play().catch(()=>{});else preview.pause();
     };
@@ -625,7 +687,12 @@ $('export').onclick=()=>{
       if(t-last>54){last=t;view.draw(preview.currentTime);}
       frame=requestAnimationFrame(animate);
     };
-    preview.onplay=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(animate);};
+    preview.onplay=()=>{
+      cover.setAttribute('aria-pressed','true');
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(animate);
+    };
+    preview.onpause=()=>cover.setAttribute('aria-pressed','false');
     preview.onseeked=()=>{if(!cancel&&!closed)view.draw(preview.currentTime);};
     let canFilm=false;
     HarmonyMP4.supported().catch(()=>false).then(ready=>{
@@ -646,16 +713,24 @@ $('export').onclick=()=>{
       if(film&&!pack){download(film,tr('Mix.mp4','合唱.mp4'));return;}
       cancel=new AbortController();
       preview.pause();preview.style.visibility='hidden';
+      delivery.setAttribute('aria-busy','true');
+      cover.disabled=true;
       bundle.disabled=true;
       movie.disabled=false;
       movie.textContent=tr('Cancel','取消');
       try{
         if(!film&&canFilm){
           film=await HarmonyMP4.encode({...view,channels:result.channels,rate:RATE,signal:cancel.signal,
-            onProgress:p=>{status.textContent=tr('Encoding video · ','正在生成短片 · ')+Math.round(100*p)+'%';}});
+            onProgress:p=>{
+              if(closed)return;
+              progress.value=p;
+              const label=tr('Encoding video · ','正在生成短片 · ')+Math.round(100*p)+'%';
+              if(status.textContent!==label)status.textContent=label;
+            }});
         }
         if(closed||cancel.signal.aborted){film=null;return;}
         if(pack){
+          progress.removeAttribute('value');
           status.textContent=tr('Packing the master and source files…','正在整理成品和制作素材…');
           const archive=await releaseZip({title:project.title,wave:file,film,tracks:tracks.slice(0,6),
             labels:names,data:scopeData(),master:result,full:pcmWav(channels)});
@@ -675,6 +750,9 @@ $('export').onclick=()=>{
         }else status.textContent=tr('Packaging failed. Export the files individually.','打包未完成，请单独导出');
       }finally{
         cancel=null;
+        progress.removeAttribute('value');
+        delivery.setAttribute('aria-busy','false');
+        cover.disabled=false;
         preview.style.visibility='';
         movie.disabled=!canFilm;
         bundle.disabled=Boolean(mix.raw);
@@ -684,7 +762,11 @@ $('export').onclick=()=>{
     }
     movie.onclick=()=>publish(false);
     bundle.onclick=()=>publish(true);
-  }).catch(err=>{if(!closed)status.textContent=err.message||tr('Could not render the master. Try exporting the full mix.','成品渲染失败，请尝试全长混音。');});
+  }).catch(err=>{
+    if(closed)return;
+    delivery.setAttribute('aria-busy','false');
+    status.textContent=err.message||tr('Could not render the master. Try exporting the full mix.','成品渲染失败，请尝试全长混音。');
+  });
   $('saveWave').onclick=async()=>{
     closePanel();showBusy(tr('Exporting full mix…','正在导出全长混音…'));
     try{download(pcmWav(await render),(active.length===1?active[0]:tr('Mix','合唱'))+'.wav');}
@@ -707,7 +789,7 @@ $('export').onclick=()=>{
   };
 };
 setupLanguage();
-controls();setupInspector();
+controls();setupInspector();setupViews();
 $('flatMix').onclick=()=>{player.mix=structuredClone(project.initial);updateMix();};
 if(embedded){
   readSession(embedded).then(openProject).catch(()=>{openProject();toast(tr('Could not read the saved project. The demo is open instead.','作品数据无法读取，已打开示例。'));});

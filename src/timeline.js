@@ -3,7 +3,11 @@ const svg=name=>`<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const trackNames=()=>[tr('Lead','主旋律'),tr('Low','低音和声'),tr('Mid','中音和声'),
   tr('High','高音和声'),tr('Runs','转音和声'),tr('Free','自由和声')];
 let names=trackNames();
-const colors=['#cff96a','#98b1ff','#7af0ef','#ffbd84','#ffabcc','#d4a1f4'];
+// Project and audio channels have a fixed role order, independent of visual order.
+const roles=['lead','low','mid','high','runs','free'];
+const token=name=>getComputedStyle(document.body).getPropertyValue('--drifter-color-'+name).trim();
+const voiceColors=Object.fromEntries(roles.map(role=>[role,token('voice-'+role)]));
+const colors=roles.map(role=>voiceColors[role]);
 const roots='C D♭ D E♭ E F G♭ G A♭ A B♭ B'.split(' ');
 const sharpRoots='C C♯ D D♯ E F F♯ G G♯ A A♯ B'.split(' ');
 const keyName=k=>roots[Number(k.split(':')[0])] + (k.endsWith('min')?tr(' minor',' 小调'):tr(' major',' 大调'));
@@ -23,7 +27,7 @@ const rows=[],lanes=[],bars=[];
 const scrollpane=$('scroll'), score=$('score');
 const grid=document.createElement('div');
 grid.className='gridlines';
-score.append(grid);
+
 let guideTimer;
 const timelineTip=()=>tr('Tap headphones to solo a part, or a note to sing along.','点击耳机独听声部，点击音符跟唱');
 let tipDefault=timelineTip();
@@ -38,10 +42,7 @@ function hint(message) {
 }
 function togglePart(i) {
   player.mix.raw=false;
-  if(player.mix.solo>=0){
-    player.mix.on=names.map((_,j)=>j===player.mix.solo);
-    player.mix.solo=-1;
-  }
+  player.mix.solo=-1;
   player.mix.on[i]=!player.mix.on[i];
   if(i>0) focusTrack=i;
   updateMix();
@@ -55,19 +56,26 @@ function solo(i) {
 }
 function updateMix() {
   const {mix}=player;
+  hint();
+  if(!mix.raw&&mix.on.some((_,i)=>trackGain(mix,i)>0))$('toast').hidden=true;
   rows.forEach((row,i)=>{
     const enabled=mix.raw?i===0:onTrack(mix,i);
-    row.querySelector('.toggle').setAttribute('aria-checked', enabled);
-    row.querySelector('.solo').setAttribute('aria-pressed', !mix.raw&&mix.solo===i);
-    row.querySelector('.name').setAttribute('aria-pressed',enabled);
+    const selected=!mix.raw&&mix.solo===i;
     const slider=row.querySelector('input');
     slider.value=mix.level[i];
     slider.style.setProperty('--v',slider.value+'%');
     slider.title=volumeLabel(i)+' '+slider.value+'%';
+    slider.setAttribute('aria-valuetext',slider.value+'%');
+    row.querySelector('.pct').textContent=slider.value+'%';
+    row.querySelector('.solo').setAttribute('aria-pressed',selected);
+    row.querySelector('.name').setAttribute('aria-pressed',mix.on[i]);
+    row.classList.toggle('quiet',!enabled);
+    trackLabels[i].setAttribute('aria-pressed',selected);
     lanes[i].classList.toggle('muted',!enabled);
   });
   $('all').textContent=allLabel();
-  paintMix();player.update();inspectPart();
+  paintMix();player.update();inspectPart();mixFeedback();
+  refreshGraphic();
 }
 function labelBar(button,note,i){
   button.title=`${names[i]} · ${noteName(note.midi)} · ${timeLabel(note.start)}`;
@@ -83,32 +91,49 @@ function refreshTimelineLabels(){
   else hint();
   $('all').textContent=allLabel();
   rows.forEach((row,i)=>{
-    const name=names[i],toggle=row.querySelector('.toggle'),label=row.querySelector('.name');
+    const name=names[i],label=row.querySelector('.name');
     const soloButton=row.querySelector('.solo'),slider=row.querySelector('input');
-    toggle.title=label.title=tr(`Toggle ${name}`,`开关${name}`);
-    toggle.setAttribute('aria-label',toggle.title);
+    label.title=tr(`Mute or restore ${name} (${i})`,`静音或恢复${name}（${i}）`);
+    trackLabels[i].textContent=name;
     label.querySelector('span').textContent=name;
     soloButton.setAttribute('aria-label',tr(`Solo ${name}`,`独听${name}`));
-    soloButton.title=tr(`Solo ${name}. Tap again to restore the mix.`,`独听${name}，再点恢复`);
+    soloButton.title=tr(`Solo ${name}. Tap again to restore. Hold during playback to audition.`,`独听${name}，再点恢复。播放时按住试听，松开还原`);
+    trackLabels[i].title=soloButton.title;
+    trackLabels[i].setAttribute('aria-label',soloButton.getAttribute('aria-label'));
     slider.setAttribute('aria-label',volumeLabel(i));
     slider.title=volumeLabel(i)+' '+slider.value+'%';
   });
-  const chordLabel=$('rows').querySelector('.chordLabel');
-  if(chordLabel)chordLabel.innerHTML=tr('Chords','和弦<span>CHORD</span>');
+  const chordLabel=$('heads').querySelector('.chordLabel');
+  if(chordLabel)chordLabel.innerHTML=tr('Chords','和弦');
   lanes[0]?.firstElementChild.setAttribute('aria-label',tr('Lead waveform','主旋律波形'));
   bars.forEach((list,i)=>list.forEach(({button,note})=>labelBar(button,note,i)));
   refreshPitchLabels();
+  if(project){
+    previousTime=-1;
+    drawSelection();
+    updatePosition();
+  }
 }
+const trackLabels=[];
 function controls() {
+  score.append(grid);
   names.forEach((name,i)=>{
     const row=document.createElement('div');
     row.className='row';
-    row.style.setProperty('--color',colors[i]);
-    row.innerHTML=`<button class="toggle" role="switch"></button>
-      <button class="name"><small>${pad(i)}</small><span></span></button>
-      <button class="solo">${svg('phones')}</button>
-      <input type="range" min="0" max="100">`;
-    row.querySelector('.name').onclick=row.querySelector('.toggle').onclick=()=>togglePart(i);
+    row.dataset.role=roles[i];
+    row.style.setProperty('--color',voiceColors[roles[i]]);
+    row.innerHTML=`<button class="name"><span></span></button>
+      <input type="range" min="0" max="100">
+      <span class="pct"></span><span class="read"></span>
+      <button class="solo">${svg('phones')}<span class="state"></span></button>`;
+    row.querySelector('.name').onclick=()=>togglePart(i);
+    const head=document.createElement('button');
+    head.className='trackLabel';
+    head.dataset.role=roles[i];
+    head.style.setProperty('--color',voiceColors[roles[i]]);
+    head.onclick=()=>solo(i);
+    $('heads').append(head);
+    trackLabels.push(head);
     row.querySelector('.solo').onclick=()=>solo(i);
     row.querySelector('input').oninput=e=>{
       player.mix.raw=false;
@@ -116,7 +141,7 @@ function controls() {
       updateMix();
     };
     $('rows').append(row);
-    if(!i)$('rows').insertAdjacentHTML('beforeend','<div class="chordLabel"></div>');
+    if(!i)$('heads').insertAdjacentHTML('beforeend','<div class="chordLabel"></div>');
     rows.push(row);
     const lane=document.createElement('div');
     lane.className='lane';
@@ -165,7 +190,7 @@ function fillBars() {
   });
 }
 function layout() {
-  if(!project||takeSession)return;
+  if(!project||takeSession||$('details').hidden)return;
   paneWidth=scrollpane.clientWidth;
   const minWidth=Math.ceil(48*project.duration+42);
   scrollable=minWidth>paneWidth;
@@ -200,6 +225,7 @@ function drawSelection() {
   const selected=player.loop && (player.loop[0]>0 || player.loop[1]<project.duration);
   $('range').setAttribute('aria-pressed',Boolean(selected));
   $('repeat').setAttribute('aria-pressed',Boolean(player.loop));
+  syncLoop();
   $('shade').hidden=!selected;
   if(selected){
     $('shade').style.left=(edge+scale*player.loop[0])+'px';
@@ -224,7 +250,8 @@ function light(old,next,cls){
 function updatePosition(follow=false) {
   if(!project)return;
   const t=player.time, x=edge+t*scale, clock=timeLabel(t);
-  if(follow && scrollable && Date.now()>lastFollow){
+  drawView(t);
+  if(follow && !$('details').hidden && scrollable && Date.now()>lastFollow){
     const left=scrollpane.scrollLeft,width=paneWidth;
     if(x<left || x>left+width-10)scrollpane.scrollLeft=Math.max(0,x-width*.18);
   }
@@ -247,7 +274,7 @@ function updatePosition(follow=false) {
   }
 }
 function position(t,resume=player.playing) {
-  if(player.loop && (t<player.loop[0] || t>player.loop[1])) {
+  if(player.loop && (t<player.loop[0] || t>=player.loop[1])) {
     player.loop=null;
     drawSelection();
   }

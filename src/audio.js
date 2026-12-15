@@ -57,7 +57,7 @@ class Player {
     const first=this.sources[0].src;
     first.onended=()=>{
       if(this.sources[0]?.src!==first) return;
-      this.sources=[]; this.offset=0;
+      this.sources=[]; this.offset=this.duration;
       this.onend?.();
     };
   }

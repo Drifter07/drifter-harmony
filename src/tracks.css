@@ -1,0 +1,223 @@
+/* The expanded editor shares its playback position with both music views. */
+#details{min-width:0;color:var(--text)}
+#details .detailTools{
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;
+  padding-block:12px;font-size:.875rem;
+}
+#details h2{margin:0;font:400 2rem/1.2 var(--serif);letter-spacing:-.02em}
+#details h2:lang(zh){font-size:1.5rem;letter-spacing:.025em}
+#details .trackCaption{
+  display:flex;min-width:0;flex:1;align-items:baseline;gap:12px;
+  margin-inline:8px auto;padding-left:24px;border-left:1px solid var(--line);
+  white-space:nowrap;font-size:.8125rem;color:var(--muted);
+}
+#details .trackCaption span:first-child{overflow:hidden;text-overflow:ellipsis}
+#details .trackCaption.inspecting span:last-child{font:.8125rem/1.5 var(--mono);color:var(--text)}
+#details #hideDetails{width:44px;height:44px}
+#details #flatMix{min-width:44px;padding-inline:8px;color:var(--muted);border-radius:4px}
+#details #flatMix:hover{color:var(--text);background:var(--raised)}
+#details #tune{display:inline-flex;align-items:center;gap:8px;white-space:normal}
+#details #tune i{
+  display:flex;flex:none;align-items:center;width:36px;height:20px;padding:3px;
+  border-radius:12px;background:var(--control);transition:background-color var(--drifter-motion-micro-ms);
+}
+#details #tune i::after{
+  content:"";width:14px;height:14px;border-radius:50%;background:var(--ink);
+  transition:transform var(--drifter-motion-micro-ms);
+}
+#details #tune[aria-checked=true] i{background:var(--accent)}
+#details #tune[aria-checked=true] i::after{transform:translateX(16px)}
+
+/* Fixed shared rows keep the labels aligned when the OS reserves scrollbar space. */
+#details .editor{
+  --head:clamp(8.75rem,10.5vw,11rem);
+  --ruler:2.75rem;
+  --lane:clamp(3.75rem,7svh,4.5rem);
+  --track-rows:var(--ruler) calc(2 * var(--lane)) 2.75rem repeat(5,var(--lane));
+  display:grid;grid-template-columns:var(--head) minmax(0,1fr) clamp(15rem,19vw,19rem);
+  border-block:1px solid var(--line);background:var(--bg);font-size:.875rem;
+}
+#details .heads,#details #score{display:grid;grid-template-rows:var(--track-rows);align-content:start}
+#details .heads{background:var(--surface);border-right:1px solid var(--line)}
+#details #heads,#details #lanes{display:contents}
+#details .headtop,#details .chordLabel,#details .trackLabel{
+  display:flex;align-items:center;justify-content:flex-start;gap:10px;min-width:0;
+  padding-inline:14px;border-radius:0;border-bottom:1px solid color-mix(in srgb,var(--line) 64%,transparent);
+}
+#details .headtop,#details .chordLabel{color:var(--muted)}
+#details .trackLabel{position:relative;white-space:normal;text-align:start;line-height:1.4;gap:8px}
+#details .trackLabel::before{
+  content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--color);
+  box-sizing:border-box;border:1px solid var(--color);transition:box-shadow 150ms;
+}
+#details .trackLabel::after{content:attr(data-pitch);margin-left:auto;color:var(--color);font:.8125rem/1.4 var(--mono)}
+#details .trackLabel.off::before{background:transparent}
+#details .trackLabel.off,#details .trackLabel.off::after,#details .trackLabel[data-pitch="—"]::after{color:var(--muted)}
+#details .trackLabel.sounding::before{
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--color) 13%,transparent),0 0 14px color-mix(in srgb,var(--color) 45%,transparent);
+}
+#details .trackLabel:hover,#details .trackLabel[aria-pressed=true]{
+  background:color-mix(in srgb,var(--color) 9%,var(--surface));color:var(--color);
+}
+#details .trackLabel[aria-pressed=true]{box-shadow:inset 2px 0 var(--color);text-decoration:underline;text-underline-offset:4px}
+#details .trackLabel:last-child,#details .lane:last-child{border-bottom:none}
+#details #scroll{
+  min-width:0;position:relative;overflow:auto hidden;scrollbar-width:thin;
+  scrollbar-color:var(--control) var(--surface);overscroll-behavior-x:contain;
+}
+#details #score{--edge:2rem;min-width:100%;position:relative;isolation:isolate}
+#details #ruler{
+  position:relative;border-bottom:1px solid var(--line);cursor:pointer;
+  color:var(--muted);font:.75rem var(--mono);background:var(--surface);
+}
+#details #ruler::before{
+  content:"";position:absolute;bottom:0;left:var(--edge);right:var(--edge);height:5px;
+  background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px var(--micro));
+}
+#details .tick{position:absolute;inset-block:0;display:flex;align-items:center;padding-bottom:6px;transform:translateX(-50%)}
+#details .tick::after{content:"";position:absolute;left:50%;bottom:0;width:1px;height:10px;background:var(--control)}
+#details .gridlines{
+  position:absolute;top:var(--ruler);bottom:0;z-index:-1;pointer-events:none;
+  background:linear-gradient(90deg,var(--line) 1px,transparent 1px) left/var(--step) 100%;opacity:.55;
+}
+#details .lane{position:relative;cursor:crosshair;border-bottom:1px solid color-mix(in srgb,var(--line) 64%,transparent)}
+#details .lane::after{
+  content:"";position:absolute;inset:0 var(--edge);z-index:-1;pointer-events:none;
+  background:linear-gradient(90deg,var(--line) 1px,transparent 1px) left/var(--half) 100%;opacity:.25;
+}
+#details .lane canvas{position:absolute;top:0;height:100%;max-width:none;pointer-events:none;transition:opacity 150ms}
+#details .lane:has(.bar:hover,.bar:focus-visible){background:color-mix(in srgb,var(--color) 4%,transparent)}
+#details #chordStrip{position:relative;background:var(--surface);border-bottom:1px solid var(--line)}
+#details #harmonyLine{position:absolute;inset:4px var(--edge)}
+#details .chord,#details .bar{
+  position:absolute;min-height:0;min-width:0;padding:0;overflow:hidden;
+  font:400 .75rem/1 var(--mono);letter-spacing:0;white-space:nowrap;border-radius:4px;
+}
+#details .chord{top:0;height:100%;background:var(--raised);color:var(--text);border-left:1px solid var(--control)}
+#details .chord:hover,#details .chord.selected{
+  color:var(--accent);background:var(--drifter-color-state-selected-surface);border-color:var(--accent);z-index:2;
+}
+/* layout() reads this computed left offset to align notes, waveform and seeking. */
+#details .notes{position:absolute;inset:0 var(--edge);pointer-events:none}
+#details .bar{
+  pointer-events:auto;height:clamp(20px,33%,24px);transform:translateY(-50%);color:var(--color);
+  border-radius:3px;background:color-mix(in srgb,var(--color) 14%,var(--bg));
+  box-shadow:inset 0 1.5px var(--color),inset 0 0 0 1px color-mix(in srgb,var(--color) 30%,transparent);
+  transition:box-shadow 150ms,background-color 150ms;
+}
+#details .unheard .bar{
+  color:color-mix(in srgb,var(--color) 70%,var(--muted));background:var(--surface);
+  border-top:1px dashed currentColor;box-shadow:none;
+}
+#details .unheard canvas{opacity:.55}
+#details .bar.active,#details .bar:hover,#details .bar:focus-visible{
+  z-index:2;color:var(--ink);background-color:var(--color);border:0;
+  box-shadow:0 0 12px color-mix(in srgb,var(--color) 20%,transparent);
+  transition:none;
+}
+#details .bar.active{
+  background-image:linear-gradient(to right,var(--color) var(--played,0px),color-mix(in srgb,var(--color) 80%,var(--bg)) var(--played,0px));
+}
+#details .bar.active::after{
+  position:absolute;content:"";bottom:0;left:0;height:2px;width:var(--played,0px);background:var(--ink);opacity:.6;
+}
+#details .unheard .bar.active:not(:hover,:focus-visible){
+  background:var(--raised);color:var(--color);box-shadow:none;border-top:1px dashed currentColor;
+}
+#details .unheard .bar.active::after{display:none}
+#details .bar:hover,#details .chord:hover{outline:1px solid var(--drifter-color-focus-ring);outline-offset:1px}
+#details .bar:active,#details .chord:active{box-shadow:inset 0 0 0 2px var(--ink)}
+#details .trackProbe{
+  position:absolute;pointer-events:none;top:calc(var(--ruler) - 2px);left:0;bottom:0;z-index:1;
+  border-top:2px solid currentColor;
+}
+#details .trackProbe::before{
+  position:absolute;content:"";inset:0 auto 0 0;border-left:1px dashed currentColor;opacity:.55;
+}
+#details #ruler:focus-visible,#details .trackLabel:focus-visible{outline-offset:-3px}
+#details .bar:focus-visible,#details .chord:focus-visible{z-index:5;outline:2px solid var(--drifter-color-focus-ring);outline-offset:1px}
+#details #cursor,#details #shade{position:absolute;bottom:0;pointer-events:none}
+#details #cursor{
+  top:calc(var(--ruler) - 10px);left:0;width:2px;z-index:1;
+  background:var(--accent);box-shadow:-4px 0 14px color-mix(in srgb,var(--accent) 26%,transparent);
+}
+#details #cursor::before{
+  content:"";position:absolute;left:-5px;width:12px;height:10px;
+  background:var(--accent);clip-path:polygon(0 0,100% 0,100% 45%,50% 100%,0 45%);
+}
+#details #shade{
+  top:var(--ruler);border-inline:1px dashed var(--accent);z-index:0;
+  background:color-mix(in srgb,var(--accent) 8%,transparent);
+}
+
+#details .inspector{display:grid;grid-template-rows:1.4fr 1fr;border-left:1px solid var(--line);background:var(--surface)}
+#details .inspector section{min-width:0;display:flex;flex-direction:column;padding:20px;gap:12px}
+#details .inspector h3,#details .readout,#details .ticks{display:flex;justify-content:space-between;align-items:baseline}
+#details .inspector h3{margin:0;font-size:1rem;font-weight:500;gap:8px;flex-wrap:wrap}
+#details .inspector h3 span:not(.copy),#details .codec,#details .ticks{font:.75rem/1.5 var(--mono);color:var(--muted)}
+#details .readout{gap:4px;flex-wrap:wrap;font-family:var(--mono);margin-block:auto}
+#details #liveNote{font:400 2.5rem/1.1 var(--mono);color:var(--drifter-color-voice-lead);letter-spacing:-.04em}
+#details .tuner{
+  position:relative;height:20px;border-right:1px solid var(--control);
+  background:linear-gradient(var(--text),var(--text)) center/1px 100% no-repeat,
+    repeating-linear-gradient(90deg,var(--control) 0 1px,transparent 1px 10%) left bottom/100% 65% no-repeat,
+    repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 2%) left bottom/100% 35% no-repeat;
+}
+#details #needle{position:absolute;width:2px;height:100%;background:var(--accent);transform:translateX(-50%);box-shadow:0 0 8px var(--accent)}
+#details #needle::before{content:"";position:absolute;left:-4px;border:5px solid transparent;border-top:6px solid var(--accent)}
+#details .inspector dl{display:grid;grid-template-columns:1fr minmax(0,1fr);margin:auto 0 0;gap:8px;color:var(--muted)}
+#details .inspector dd{margin:0;text-align:right;font-family:var(--mono);color:var(--text);overflow-wrap:anywhere}
+#details .output{border-top:1px solid var(--line)}
+#details .output h3{margin-bottom:auto}
+#details .loud{display:grid;grid-template-columns:1ch 1fr 5ch;gap:8px;align-items:center;font:.75rem var(--mono)}
+#details .loud div{
+  position:relative;height:10px;
+  background:linear-gradient(90deg,var(--accent) 75%,var(--drifter-color-feedback-warning) 92%,var(--error));
+}
+#details .loud div::before{content:"";position:absolute;inset:0 0 0 var(--peak,0%);background:var(--line)}
+#details .loud div::after{
+  content:"";position:absolute;inset:0;
+  background:repeating-linear-gradient(90deg,transparent 0 5px,var(--surface) 5px 7px);
+}
+#details .loud small{font:inherit;text-align:right}
+#details .output .ticks{margin-inline:calc(1ch + 8px) calc(5ch + 8px)}
+#details .codec{border-top:1px solid var(--line);padding-top:12px;text-align:center;margin-top:auto}
+
+@container viewport (max-width:60rem){
+  #details .editor{grid-template-columns:var(--head) minmax(0,1fr)}
+  #details .inspector{grid-column:1/-1;grid-template: auto / repeat(2,minmax(0,1fr));border-top:1px solid var(--line);border-left:0}
+  #details .output{border-top:0;border-left:1px solid var(--line)}
+}
+@container viewport (max-width:50rem){
+  #details .trackCaption{order:1;flex-basis:100%;margin:0;border:0;padding-left:0;gap:8px}
+  #details h2{margin-right:auto}
+}
+@container viewport (max-width:36rem){
+  #details .detailTools{gap:4px 12px}
+  #details h2{flex-basis:100%;font-size:1.75rem}
+  #details #hideDetails{margin-left:auto}
+  #details .editor{--head:6rem;--lane:3.5rem}
+  #details .headtop,#details .chordLabel,#details .trackLabel{padding-inline:8px;gap:6px}
+  #details .trackLabel{display:grid;grid-template-columns:8px 1fr;align-content:center;row-gap:0}
+  #details .trackLabel::after{grid-column:2;margin:0;font-size:.75rem}
+  #details .inspector{grid-template-columns:minmax(0,1fr)}
+  #details .inspector section{padding:16px}
+  #details .output{border-left:0;border-top:1px solid var(--line)}
+}
+@container viewport (max-width:19rem){
+  #details .editor{--head:35%;--lane:5.5rem}
+  #details .trackCaption{flex-wrap:wrap;min-height:3em}
+  #details .trackCaption span{white-space:normal;overflow-wrap:anywhere}
+}
+@media(prefers-reduced-motion:no-preference){
+  #details .lane,#details .trackLabel,#details .inspector section{
+    animation:trackReveal var(--drifter-motion-transition-ms) ease-out backwards;
+  }
+  #details .lane:nth-child(3),#details .trackLabel:nth-child(3){animation-delay:24ms}
+  #details .lane:nth-child(4),#details .trackLabel:nth-child(4){animation-delay:48ms}
+  #details .lane:nth-child(5),#details .trackLabel:nth-child(5){animation-delay:72ms}
+  #details .lane:nth-child(6),#details .trackLabel:nth-child(6){animation-delay:96ms}
+  #details .lane:nth-child(7),#details .trackLabel:nth-child(7){animation-delay:120ms}
+  #details .output{animation-delay:60ms}
+}
+@keyframes trackReveal{from{opacity:.1;transform:translateY(4px)}}

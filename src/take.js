@@ -62,6 +62,16 @@ function liveF0(t){
   return null;
 }
 
+function wavePalette(){
+  const styles=getComputedStyle(recCanvas);
+  const color=name=>styles.getPropertyValue('--drifter-color-'+name).trim();
+  return {
+    canvas:color('surface-canvas'),surface:color('surface-default'),raised:color('surface-raised'),
+    line:color('border-subtle'),labels:color('text-secondary'),lead:color('voice-lead'),
+    cursor:color('action-primary'),clip:color('feedback-error')
+  };
+}
+
 function waveView(t,overview=false) {
   const dpr=Math.min(2,devicePixelRatio||1);
   const w=recCanvas.clientWidth,h=recCanvas.clientHeight;
@@ -75,26 +85,27 @@ function waveView(t,overview=false) {
   const begin=Math.max(0,t.time-span*.94)*(overview?0:1);
   const width=w-2*margin,mid=h*.54;
   const x=s=>margin+width*(s-begin)/span;
+  const palette=t.palette??=wavePalette();
   const grad=c.createLinearGradient(0,0,0,h);
-  grad.addColorStop(0,'#08111d');grad.addColorStop(.54,'#0b2133');grad.addColorStop(1,'#07121e');
+  grad.addColorStop(0,palette.canvas);grad.addColorStop(.54,palette.surface);grad.addColorStop(1,palette.canvas);
   c.fillStyle=grad;c.fillRect(0,0,w,h);
   c.textAlign='center';c.font='11px Menlo,monospace';
   const step=[.1,.2,.5,1,2,5,10,15,30].find(z=>z*width/span>65)||30;
   for(let k=Math.ceil(begin*10/step);k*step/10<=begin+span+.00001;k++){
     const xx=x(k*step/10);
-    c.fillStyle=k%10===0?'#304457':'#1c3243';
+    c.fillStyle=k%10===0?palette.line:palette.raised;
     c.fillRect(xx,30,1,k%10===0?h:k%5===0?10:5);
     if(k%10===0){
-      c.fillStyle='#a4b7c9';
+      c.fillStyle=palette.labels;
       c.fillText(timeLabel(k*step/10,step<1),clamp(xx,20,w-20),15);
     }
   }
-  c.fillStyle='#1b3449';
+  c.fillStyle=palette.raised;
   for(const r of [-.25,.25])c.fillRect(0,mid+r*h,w,1);
-  c.fillStyle='#3d6374';c.fillRect(margin,mid,width,1);
+  c.fillStyle=palette.line;c.fillRect(margin,mid,width,1);
   const now=x(t.time);
   const fill=c.createLinearGradient(0,mid-h*.4,0,mid+h*.4);
-  for(const [k,v] of [[0,'#d2ff79'],[.29,'#44d7e0'],[.5,'#2f7bd3'],[.71,'#44d7e0'],[1,'#d2ff79']])fill.addColorStop(k,v);
+  fill.addColorStop(0,palette.lead);fill.addColorStop(.5,palette.line);fill.addColorStop(1,palette.lead);
   // Per-column min/max rather than single-point sampling preserves transients.
   const px=span/width;
   c.fillStyle=fill;
@@ -106,11 +117,11 @@ function waveView(t,overview=false) {
       hi=Math.max(hi,t.peaks[k][0]);lo=Math.min(lo,t.peaks[k][1]);
     }
     const top=Math.pow(hi,.60)*h*.4,bottom=Math.pow(-lo,.60)*h*.4;
-    c.fillStyle=Math.max(hi,-lo)>.985?'#ff8084':fill;
+    c.fillStyle=Math.max(hi,-lo)>.985?palette.clip:fill;
     c.fillRect(margin+j,mid-top,1.08,Math.max(1.25,top+bottom));
   }
   // The pitch trace is broken at breaths. Its scale is fixed for the take.
-  c.lineWidth=1.85;c.strokeStyle='#ccff69';c.lineJoin='round';c.shadowColor='#affb42';c.shadowBlur=5;
+  c.lineJoin='round';c.shadowColor=palette.lead;
   c.beginPath();
   let prev=null;
   for(const f of t.contour){
@@ -119,9 +130,9 @@ function waveView(t,overview=false) {
     if(prev==null||Math.abs(prev-f.midi)>5)c.moveTo(x(f.time),v);else c.lineTo(x(f.time),v);
     prev=f.midi;
   }
-  c.lineWidth=4.5;c.shadowBlur=0;c.strokeStyle='#081d467a';c.stroke();
-  c.lineWidth=1.85;c.strokeStyle='#dbff69';c.shadowBlur=5;c.stroke();c.shadowBlur=0;
-  c.fillStyle='#c9fc66';c.fillRect(now-1,28,1.5,h-28);
+  c.lineWidth=4.5;c.shadowBlur=0;c.strokeStyle=palette.canvas;c.stroke();
+  c.lineWidth=1.85;c.strokeStyle=palette.lead;c.shadowBlur=5;c.stroke();c.shadowBlur=0;
+  c.fillStyle=palette.cursor;c.fillRect(now-1,28,1.5,h-28);
   c.beginPath();c.arc(now,29,4,0,Math.PI*2);c.fill();
 }
 
@@ -220,8 +231,7 @@ async function confirmTake(t){
   }catch(error){takeError(t,error.message);}
 }
 
-// Carry the actual waveform into its final position. Start each lane at the
-// playhead side, after the analysis has provided its real notes.
+// Keep the last real recording frame on screen until the arrangement is ready.
 function dockTake(){
   const rect=recCanvas.getBoundingClientRect();
   const ghost=document.createElement('canvas');
@@ -236,31 +246,9 @@ function dockTake(){
 async function revealTake(ghost){
   const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
   if(reduced||!ghost.animate){ghost.remove();return;}
-  const rect=ghost.getBoundingClientRect();
-  const target=lanes[0].firstElementChild.getBoundingClientRect();
-  const screen=scrollpane.getBoundingClientRect();
-  const dx=target.left-rect.left,dy=target.top-rect.top;
-  const width=Math.min(target.width,screen.right-target.left);
-  const move=`translate(${dx}px,${dy}px) scale(${width/rect.width},${target.height/rect.height})`;
-  const jobs=[];
-  function animate(el,frames,duration,delay=0){
-    // Keep the temporary recording surface transparent while the slower
-    // staggered lanes finish. It is removed once the last track is in place.
-    const a=el.animate(frames,{duration,delay,
-      easing:el===ghost?'cubic-bezier(.3,.35,.33,1)':'cubic-bezier(.21,.74,.18,1)',
-      fill:el===ghost?'both':'backwards'});
-    jobs.push(a.finished.catch(()=>{}));
-  }
-  animate(ghost,[{opacity:1,transform:'none'},{opacity:1,transform:move,offset:.74},{opacity:0,transform:move}],705);
-  animate(lanes[0],[{opacity:0},{opacity:1}],290,340);
-  for(const node of [rows[0],$('ruler'),document.querySelector('.inspector'),$('harmonyLine'),document.querySelector('.chordLabel')])
-    animate(node,[{opacity:0},{opacity:1}],330,255);
-  for(let i=1;i<6;i++){
-    const delay=465+(i-1)*148;
-    animate(rows[i],[{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'none'}],335,delay);
-    animate(lanes[i],[{opacity:0,clipPath:'inset(0 100% 0 0)'},{opacity:1,clipPath:'inset(0 0 0 0)'}],480,delay);
-  }
-  try{await Promise.all(jobs);}finally{ghost.remove();}
+  const fade=ghost.animate([{opacity:1},{opacity:0}],{duration:240,fill:'forwards'});
+  $('artwork').animate([{opacity:0},{opacity:1}],{duration:240,easing:'ease-out'});
+  try{await fade.finished;}finally{ghost.remove();}
 }
 
 function setupTake(){

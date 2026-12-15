@@ -5,7 +5,7 @@ function portrait(p,tracks,mix,master) {
   const canvas=layer(),back=layer();
   const c=canvas.getContext('2d',{alpha:false}), b=back.getContext('2d',{alpha:false});
   const pi=Math.PI, tau=2*pi, cx=540,cy=831;
-  const ink=['#caff56','#709aff','#49fbe9','#ffb353','#ff689c','#bf83ff'];
+  const ink=colors;
   const serif='"Songti SC","STSong","Noto Serif CJK SC",serif';
   const sans='"Avenir Next","Helvetica Neue","PingFang SC",sans-serif';
   const mono='Menlo,Consolas,monospace';
