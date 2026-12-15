@@ -3,15 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0e0f11">
+<meta name="theme-color" content="#020509">
 <meta name="description" content="Record a melody, build a six-part vocal arrangement and practice each part. Audio stays in your browser.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%23080c11'/%3E%3Cpath stroke='%23c9fc66' stroke-width='4' stroke-linecap='round' d='M8 23v7m8-15v19m8-25v30m8-26v20m8-12v6'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%23020509'/%3E%3Cpath stroke='%23dbc2a0' stroke-width='4' stroke-linecap='round' d='M8 23v7m8-15v19m8-25v30m8-26v20m8-12v6'/%3E%3C/svg%3E">
 <title>Drifter Harmony</title>
 <style><!-- styles --></style>
 </head>
-<body>
+<body data-drifter>
 <svg width="0" height="0" class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
 <defs>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><path d="M5.5 12a6.5 6.5 0 0 1 6.5-6.5M18.5 12a6.5 6.5 0 0 1-6.5 6.5"/></symbol>
+  <symbol id="i-mix" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h12m4 0h2M3 18h6m4 0h8"/><circle cx="9" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></symbol>
   <symbol id="i-bars" viewBox="0 0 42 36"><path stroke-width="4.8" d="M3 19v9m9-17v20M21 3v30m9-23v19m9-12v10"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="14" rx="4"/><path d="M4 11a8 8 0 0 0 16 0m-8 8v3"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V3m-6 6 6-6 6 6M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></symbol>
@@ -26,50 +28,77 @@
   <symbol id="i-x" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
 </defs>
 </svg>
-<main id="studio" inert>
+<main id="studio" data-view="disc" inert>
   <header>
-    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-bars"/></svg>Drifter Harmony</div>
+    <div class="brand" lang="en"><span class="drifter-wordmark">Drifter</span><span>Harmony</span></div>
+    <div id="views" class="drifter-view-switch" role="group" aria-label="Music view" data-zh-aria-label="音乐视图">
+      <button id="disc" aria-pressed="true" aria-keyshortcuts="V" title="Record view (V)" data-zh-title="唱片视图（V）"><svg><use href="#i-disc"/></svg><span data-zh="唱片">Vinyl</span></button>
+      <button id="ribbon" aria-pressed="false" tabindex="-1" aria-keyshortcuts="V" title="Ribbon view (V)" data-zh-title="光带视图（V）"><svg><use href="#i-bars"/></svg><span data-zh="光带">Ribbon</span></button>
+    </div>
     <div class="language" role="group" aria-label="Language" data-zh-aria-label="语言">
       <button type="button" data-locale="en" lang="en" aria-pressed="true" aria-label="English">EN</button>
       <button type="button" data-locale="zh" lang="zh-CN" aria-pressed="false" aria-label="简体中文">中文</button>
     </div>
     <nav aria-label="Project actions" data-zh-aria-label="作品操作">
-      <button class="outline" id="record"><svg><use href="#i-mic"/></svg><span class="copy" data-zh="录音">Record</span></button>
-      <button class="outline" id="import" title="Choose or drop a vocal recording of up to 60 seconds or a pitch CSV" data-zh-title="选择或拖入 60 秒以内的清唱或音高 CSV"><svg><use href="#i-up"/></svg><span class="copy" data-zh="导入音频">Import</span></button>
-      <button class="primary" id="export"><svg><use href="#i-down"/></svg><span class="copy" data-zh="导出作品">Export</span></button>
+      <button id="record" title="Record" data-zh-title="录音" aria-label="Record" data-zh-aria-label="录音"><svg><use href="#i-mic"/></svg><span class="copy" data-zh="录音">Record</span></button>
+      <button id="import" aria-label="Import" data-zh-aria-label="导入音频" title="Choose or drop a vocal recording of up to 60 seconds or a pitch CSV" data-zh-title="选择或拖入 60 秒以内的清唱或音高 CSV"><svg><use href="#i-up"/></svg><span class="copy" data-zh="导入音频">Import</span></button>
+      <button class="primary" id="export" title="Export" data-zh-title="导出作品" aria-label="Export" data-zh-aria-label="导出作品"><svg><use href="#i-down"/></svg><span class="copy" data-zh="导出作品">Export</span></button>
     </nav>
     <div id="micSignal" role="status"><i></i><span id="signalState"></span></div>
     <input type="file" id="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.opus,.webm,.ogg,.mp4,.mov,.csv,.html" hidden>
   </header>
-  <section class="toolbar" aria-label="Playback" data-zh-aria-label="试听">
+  <div class="loadIssue" id="loadIssue" hidden>
+    <span id="issueText" role="alert"></span>
+    <button id="chooseAgain" data-zh="重新选择">Choose another file</button>
+    <button id="dismissIssue" class="icon" aria-label="Dismiss" data-zh-aria-label="关闭提示"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <section id="work" aria-labelledby="title">
+    <button id="theater" class="icon" title="Focus mode (F)" data-zh-title="专注模式（F）" aria-label="Focus mode" data-zh-aria-label="专注模式" aria-pressed="false" aria-keyshortcuts="F">
+      <svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg>
+    </button>
     <div class="project">
-      <button id="project" title="Project settings, glides and voice combinations" data-zh-title="作品信息、和声滑音与声部组合"><span id="title">Summer Echoes</span><span id="kind">Demo</span><svg><use href="#i-chevron"/></svg></button>
-      <i class="divider"></i>
-      <label class="select outline" title="Change key and rearrange the harmonies" data-zh-title="修改调性，重新编配"><select id="key" aria-label="Key" data-zh-aria-label="调性"></select><svg><use href="#i-chevron"/></svg></label>
+      <h1><button id="project" title="Project settings, glides and voice combinations" data-zh-title="作品信息、和声滑音与声部组合" aria-haspopup="dialog"><span id="title" class="drifter-title">Summer Echoes</span></button></h1>
+      <div class="meta">
+        <span id="subtitle" lang="zh-CN" hidden>夏夜回声</span>
+        <label class="select" title="Change key and rearrange the harmonies" data-zh-title="修改调性，重新编配"><select id="key" aria-label="Key" data-zh-aria-label="调性"></select><svg><use href="#i-chevron"/></svg></label>
+        <span id="kind">Demo</span>
+      </div>
     </div>
-    <div class="transport">
-      <button class="icon" id="reset" aria-label="Back to start" data-zh-aria-label="回到起点" title="Back to start" data-zh-title="回到起点"><svg><use href="#i-first"/></svg></button>
-      <button class="play" id="play" aria-label="Play" data-zh-aria-label="播放" title="Play or pause (Space)" data-zh-title="播放或暂停（空格）"><svg><use href="#i-play"/></svg></button>
-      <button class="icon" id="repeat" aria-label="Loop playback" data-zh-aria-label="循环播放" title="Loop the whole track" data-zh-title="循环播放整段" aria-pressed="false"><svg><use href="#i-loop"/></svg></button>
-      <i class="divider"></i>
-      <div class="clock"><span id="now">00:00.00</span><span class="slash">/</span><span id="total">00:16.00</span></div>
-      <i class="divider"></i>
-      <label class="select" title="Adjust playback speed without changing pitch" data-zh-title="变速跟唱，音高不变">
-        <select id="speed" aria-label="Playback speed" data-zh-aria-label="练习速度">
-          <option value="0.6">0.6×</option><option value="0.75">0.75×</option><option value="0.9">0.9×</option>
-          <option selected value="1">1.0×</option><option value="1.25">1.25×</option>
-        </select><svg><use href="#i-chevron"/></svg>
-      </label>
+    <div id="artwork">
+      <canvas id="graphic" role="img" aria-describedby="graphicInfo"></canvas>
+      <canvas id="playhead" aria-hidden="true"></canvas>
+      <button id="spindle" type="button" aria-label="Play or pause" data-zh-aria-label="播放或暂停"><span id="hubIcon"><svg><use href="#i-play"/></svg></span><span id="hubChord" aria-hidden="true"></span></button>
+      <div id="cue" aria-hidden="true" hidden></div>
+      <span id="graphicInfo" class="sr"></span>
     </div>
-    <div class="monitor" aria-label="Compare mixes" data-zh-aria-label="监听对比">
+    <section id="rows" aria-label="Voice mixer" data-zh-aria-label="声部混音"></section>
+    <div class="summary">
+      <div class="activity"><span id="chord"></span><span id="count"></span><span id="activity"></span></div>
+      <button id="all">All off</button>
+      <button id="more" aria-expanded="false" aria-controls="details"><svg><use href="#i-mix"/></svg><span data-zh="混音与轨道">Mix &amp; tracks</span><svg><use href="#i-chevron"/></svg></button>
+    </div>
+    <div class="mixbar">
+    <div class="monitor" role="group" aria-label="Compare mixes" data-zh-aria-label="监听对比">
       <button id="dry" title="Listen to the original recording" data-zh-title="只听未经混音的原唱"><span class="copy" data-zh="原声">Dry</span></button><button id="blend" aria-pressed="true"><span class="copy" data-zh="合唱">Mix</span></button>
     </div>
+      <div class="pitchSummary"><span id="pitchNote"></span><span id="pitchHz"></span><span id="pitchChord"></span></div>
+      <section class="faders">
+        <label><span class="copy" data-zh="和声">Harmony</span><span id="harmonyValue"></span><input type="range" id="harmony" min="0" max="100" aria-label="Harmony level" data-zh-aria-label="和声总量"></label>
+        <label><span class="copy" data-zh="空间">Room</span><span id="roomValue"></span><input type="range" id="room" min="0" max="100" aria-label="Reverb" data-zh-aria-label="混响空间"></label>
+        <label><span class="copy" data-zh="声场">Width</span><span id="widthValue"></span><input type="range" id="width" min="0" max="100" aria-label="Stereo width" data-zh-aria-label="立体声宽度"></label>
+      </section>
+    </div>
   </section>
-  <div class="editor">
-    <section class="heads" aria-label="Voice mixer" data-zh-aria-label="声部混音">
-      <div class="headtop"><span class="copy" data-zh="声部">Voices</span><button id="all">All on</button></div>
-      <div id="rows"></div>
-    </section>
+  <div class="hint"><span id="hint" role="status"></span></div>
+  <section id="details" aria-label="Mix and tracks" data-zh-aria-label="混音与轨道" hidden>
+    <div class="detailTools">
+      <h2 data-zh="混音与轨道">Mix &amp; tracks</h2>
+      <button id="tune" role="switch" aria-checked="false" title="Correct sustained pitch drift on the lead while preserving vibrato and glides" data-zh-title="只修正主唱稳定音的持续偏差，保留颤音与滑音"><i></i><span class="copy" data-zh="轻修音">Gentle tuning</span></button>
+      <button id="flatMix" title="Reset mix" data-zh-title="还原默认混音"><span class="copy" data-zh="重置">Reset</span></button>
+      <button class="icon" id="hideDetails" aria-label="Close tracks" data-zh-aria-label="收起轨道"><svg><use href="#i-x"/></svg></button>
+    </div>
+    <div class="editor">
+      <div class="heads"><div class="headtop" data-zh="声部">Voices</div><div id="heads"></div></div>
     <section id="scroll" aria-label="Note timeline" data-zh-aria-label="音符时间轴">
       <div id="score">
         <div id="ruler" role="slider" aria-label="Playhead" data-zh-aria-label="播放位置" tabindex="0" aria-valuemin="0"></div>
@@ -77,19 +106,13 @@
         <div id="shade" hidden></div><div id="cursor"></div>
       </div>
     </section>
-    <aside class="inspector" aria-label="Analysis and mix" data-zh-aria-label="分析与混音">
+      <aside class="inspector" aria-label="Pitch and output" data-zh-aria-label="音高与输出">
       <section class="tuning">
         <h3><span class="copy" data-zh="音高分析">Pitch</span><span id="pitchSource">F0</span></h3>
         <div class="readout"><b id="liveNote">—</b><span id="liveHz">— Hz</span></div>
         <div class="tuner"><i id="needle"></i></div>
         <div class="ticks"><span>−50</span><span>0</span><span>+50</span></div>
         <dl><dt><span class="copy" data-zh="音分偏移">Deviation</span></dt><dd id="cents">— ct</dd><dt><span class="copy" data-zh="当前和弦">Chord</span></dt><dd id="chordName">—</dd></dl>
-      </section>
-      <section class="faders">
-        <h3><span class="copy" data-zh="混音">Mixer</span><button id="flatMix" title="Reset mix" data-zh-title="还原默认混音"><span class="copy" data-zh="重置">Reset</span></button></h3>
-        <label><span class="copy" data-zh="和声">Harmony</span><span id="harmonyValue"></span><input type="range" id="harmony" min="0" max="100" aria-label="Harmony level" data-zh-aria-label="和声总量"></label>
-        <label><span class="copy" data-zh="空间">Room</span><span id="roomValue"></span><input type="range" id="room" min="0" max="100" aria-label="Reverb" data-zh-aria-label="混响空间"></label>
-        <label><span class="copy" data-zh="声场">Width</span><span id="widthValue"></span><input type="range" id="width" min="0" max="100" aria-label="Stereo width" data-zh-aria-label="立体声宽度"></label>
       </section>
       <section class="output">
         <h3><span class="copy" data-zh="输出">Output</span><span>dBFS</span></h3>
@@ -98,22 +121,40 @@
         <div class="ticks"><span>−48</span><span>−24</span><span>0</span></div>
         <div class="codec">48 kHz　/　24 bit WAV</div>
       </section>
-    </aside>
-  </div>
-  <footer>
-    <div class="arranger">
+      </aside>
+    </div>
+  </section>
+  <footer aria-label="Playback" data-zh-aria-label="试听">
+    <div class="transport">
+      <button class="icon" id="reset" aria-label="Back to start" data-zh-aria-label="回到起点" title="Back to start" data-zh-title="回到起点"><svg><use href="#i-first"/></svg></button>
+      <button class="play" id="play" aria-keyshortcuts="Space" aria-label="Play" data-zh-aria-label="播放" title="Play or pause (Space)" data-zh-title="播放或暂停（空格）"><svg><use href="#i-play"/></svg></button>
+      <button class="icon" id="repeat" aria-keyshortcuts="L" aria-label="Loop playback" data-zh-aria-label="循环播放" title="Loop the whole track" data-zh-title="循环播放整段" aria-pressed="false"><svg><use href="#i-loop"/></svg></button>
+      <i class="divider"></i>
+      <div class="clock drifter-time"><span id="now">00:00.00</span><span class="slash">/</span><span id="total">–:––</span></div>
+      <i class="divider"></i>
+      <label class="select" title="Adjust playback speed without changing pitch" data-zh-title="变速跟唱，音高不变">
+        <select id="speed" aria-label="Playback speed" data-zh-aria-label="练习速度">
+          <option value="0.6">0.6×</option><option value="0.75">0.75×</option><option value="0.9">0.9×</option>
+          <option selected value="1">1.0×</option><option value="1.25">1.25×</option>
+        </select><svg><use href="#i-chevron"/></svg>
+      </label>
+    </div>
+    <div class="progress">
+      <canvas id="miniature" aria-hidden="true"></canvas>
+      <span id="seekTip" aria-hidden="true" hidden></span>
+      <span id="region" hidden></span>
+      <input type="range" id="seek" value="0" min="0" step="0.01" aria-label="Seek" data-zh-aria-label="定位播放时间">
+      <div id="ticks" aria-hidden="true"></div>
+      <button id="clearRegion" hidden></button>
+    </div>
       <div class="takes" role="group" aria-label="Arrangement" data-zh-aria-label="编配方式">
         <button id="bloom" aria-keyshortcuts="H" title="Voices enter in stages. Click again or press H to compare mid and high glides" data-zh-title="各声部依次加入。选中后再点一次，或按 H 对比中高声部的两种滑音"><svg viewBox="0 0 24 24"><path stroke-linecap="round" stroke-width="2.3" d="M3 6h18M7 12h14M11 18h10"/></svg>Bloom</button>
         <button id="classic" title="Start with four close voices and triads, with gentle tuning off" data-zh-title="以三和弦和四轨起唱，默认关闭轻修音"><svg viewBox="0 0 24 24"><path stroke-linecap="round" stroke-width="2.3" d="M3 6h18M3 12h18M3 18h18"/></svg><span class="copy" data-zh="贴唱">Close</span></button>
         <button id="chart" title="Use the arrangement included in this project" data-zh-title="切回这首作品随附的手编谱" hidden><span class="copy" data-zh="手编">Custom</span></button>
       </div>
-      <i class="divider"></i>
-      <button id="tune" role="switch" aria-checked="false" title="Correct sustained pitch drift on the lead while preserving vibrato and glides" data-zh-title="只修正主唱稳定音的持续偏差，保留颤音与滑音"><i></i><span class="copy" data-zh="轻修音">Gentle tuning</span></button>
-    </div>
-    <div class="hint"><svg><use href="#i-phones"/></svg><span id="hint" role="status">Solo a voice with the headphones or tap a note to practice</span></div>
     <div class="actions">
-      <button id="range" class="outline"><svg><use href="#i-loop"/></svg><span class="copy" data-zh="循环选段">Loop range</span></button>
-      <button id="learn" class="outline"><svg><use href="#i-note"/></svg><span class="copy" data-zh="查看乐谱">Score</span></button>
+      <button id="range" title="Loop range" data-zh-title="循环选段" aria-label="Loop range" data-zh-aria-label="循环选段" class="outline"><svg><use href="#i-loop"/></svg><span class="copy" data-zh="循环选段">Loop range</span></button>
+      <button id="learn" title="Score" data-zh-title="查看乐谱" aria-label="Score" data-zh-aria-label="查看乐谱" class="outline"><svg><use href="#i-note"/></svg><span class="copy" data-zh="查看乐谱">Score</span></button>
     </div>
   </footer>
   <section id="take" aria-label="Record lead" data-zh-aria-label="录制主旋律">

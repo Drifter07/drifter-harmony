@@ -25,7 +25,7 @@ function setupLanguage(){
     try{localStorage.setItem(storageKey,currentLocale);}catch{}
     apply();
     refreshStudioLabels();
-    refreshTimelineLabels();
+    refreshTimelineLabels();describeView();
     $('toast').hidden=true;
   };
   apply();
