@@ -17,7 +17,10 @@ function build() {
     assert(!/<\/script/i.test(part));
     new Function(part);
   }
-  const html = read('studio.html').replace(/<!-- (styles|worker|client) -->/g,(_,key)=>sections[key]);
+  // Embed the favicon so downloaded interactive projects keep the same icon offline.
+  const html = read('studio.html')
+    .replace('href="./favicon.svg"', () => 'href="data:image/svg+xml,'+encodeURIComponent(read('favicon.svg'))+'"')
+    .replace(/<!-- (styles|worker|client) -->/g,(_,key)=>sections[key]);
   assert(html.includes('<script type="application/json" id="embedded"></script>'), 'Publish only a blank project');
   assert(!/\/Users\/|[a-zA-Z0-9+/]{512,}|Harmony Lab|VOCAL SCOPE|Vocal Scope/.test(html), 'Unexpected private path, embedded media or old product name');
   // Only bundle local, licensed web fonts after the empty-project check.
@@ -38,5 +41,8 @@ if (require.main===module) {
   const out = path.join(__dirname,'dist');
   fs.mkdirSync(out,{recursive:true});
   fs.writeFileSync(path.join(out,'index.html'),build());
+  for (const file of ['favicon.svg','favicon.ico']) {
+    fs.copyFileSync(path.join(__dirname,'src',file),path.join(out,file));
+  }
 }
 module.exports = build;
