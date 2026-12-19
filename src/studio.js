@@ -112,6 +112,11 @@ function showStyle(){
   $('key').value=project.key;
   $('bloom').lastChild.textContent=project.linked?tr('Linked','协同合唱'):styleLabel.bloom;
 }
+// Bloom's pitch contour follows the audible lead. Keep tuned and original
+// backing tracks separate when switching modes, keys or linked slides.
+function arrangementId(mode,linked,tune,key){
+  return mode+(linked?'+':'')+(mode==='bloom'&&!tune?'-':'')+key;
+}
 async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind='示例',key='auto',mix,score,
   authored=score,chartMix,mode=score?'chart':'bloom',tune=mode==='bloom',keep=false,linked=false}={}) {
   if(busy)return;
@@ -128,17 +133,16 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
     if(csv)kind='曲线试听';
     const versions=keep?prior.versions:new Map();
     const cache=keep?prior.cache:new Map();
-    const variant=mode+(linked?'+':'');
-    let result=cache.get(variant+key);
+    let result=cache.get(arrangementId(mode,linked,tune,key));
     if(!result){
       const analysis=keep?leadAnalysis(prior):null;
-      result=await runWorker({samples,key,score,mode,linked,analysis,normalized:kind==='作品'});
+      result=await runWorker({samples,key,score,mode,linked,tune,analysis,normalized:kind==='作品'});
       if(keep)Object.assign(result,{frames:prior.frames,hop:prior.hop,raw:prior.raw,spectrum:prior.spectrum});
       else{
         result.spectrum=spectrumPlane(result.image);
         delete result.image;
       }
-      remember(cache,variant+result.key,result);
+      remember(cache,arrangementId(mode,linked,tune,result.key),result);
     }
     const all=audibleTracks({...result,tune});
     const tracks=speed===1?all:(await runWorker({tracks:all,speed})).tracks;
@@ -335,7 +339,7 @@ function remember(cache,id,data){
 }
 async function compareSlides(){
   if(busy || project.mode!=='bloom')return;
-  const p=project,linked=!p.linked, id=(linked?'bloom+':'bloom')+p.key;
+  const p=project,linked=!p.linked, id=arrangementId('bloom',linked,p.tune,p.key);
   busy=true;
   $('studio').inert=true;
   try{
@@ -343,7 +347,7 @@ async function compareSlides(){
     if(!changed){
       hint(tr('Adjusting middle and high parts…','正在调整中高声部…'));
       const pair={key:p.key,chords:p.chords,parts:p.notes.slice(1)};
-      const result=await runWorker({mode:'bloom',linked,analysis:leadAnalysis(p),pair,samples:p.raw});
+      const result=await runWorker({mode:'bloom',linked,tune:p.tune,analysis:leadAnalysis(p),pair,samples:p.raw});
       const {key,notes,chords,raw,spectrum,duration,voiced,frames,hop,tuned}=p;
       const tracks=p.tracks.slice();
       tracks.splice(2,2,...result.tracks);
@@ -378,6 +382,12 @@ for(const id of Object.keys(styleLabel))$(id).onclick=()=>{
 $('key').onchange=e=>switchStyle(project.mode==='chart'?'bloom':project.mode,e.target.value);
 $('tune').onclick=async()=>{
   const next=!project.tune, playing=player.playing;
+  if(project.mode==='bloom'){
+    const {raw,title,kind,key,authored,chartMix,linked}=project;
+    await openProject({source:raw,title,kind,key,authored,chartMix,linked,mode:'bloom',
+      tune:next,keep:true,mix:{...player.mix,raw:false}});
+    return;
+  }
   const track=next?project.tuned:project.tracks[0];
   player.pause();updatePlay();
   try{

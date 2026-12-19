@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased · 2026-12-19
+
+- Bloom now follows the audible lead through vibrato, glides and tuning changes. Voicings account for held chromatic notes, register and the size of each singer’s next step.
+- Reduced octave errors on weak fundamentals and kept short consonants and clipped vowel endings intact. Reused a full-length audio buffer and optimized pitch tracking, synthesis and spectrum calculations.
+
+渐入合唱会跟随实际播放的主唱，轻修音开关、协同滑音和换调共用同一套音高依据。编配减少持续撞音和声部大跳，改善弱基音、颤音、短辅音与截断尾音的处理。音频仍完全在本机生成。
+
 ## Unreleased · 2026-12-15
 
 - Added audio-driven record highlights and flowing pitch ribbons, voice previews on hover, hold-to-audition, focus mode and reduced motion support.

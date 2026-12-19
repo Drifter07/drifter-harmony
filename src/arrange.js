@@ -44,9 +44,14 @@
         : [1, -1.4, .35, -1.2, .78, .47, -1.25, .84, -1, .4, -.7, .24];
       for (let root = 0; root < 12; root++) {
         let s = counts.reduce((sum, w, j) => sum + w * weights[pc(j - root)], 0);
+        // A fragment often stops on the dominant or a suspended second.
+        // Give a complete tonic triad more weight than an isolated last note.
+        const third = pc(root + (minor ? 3 : 4));
+        const support = Math.min(counts[root], counts[third], counts[pc(root+7)]);
+        s += Math.min(.85, 1.6 * support);
         if (pc(notes[0].midi) === root) s += Math.min(.32, weight(notes[0]));
         const end = notes[notes.length - 1];
-        if (pc(end.midi) === root) s += Math.min(1.1, 3.6 * weight(end));
+        if (pc(end.midi) === root) s += Math.min(.65 + Math.min(.45, support), 3.6 * weight(end));
         if (s > score) { score = s; key = root + (minor ? ':min' : ':maj'); }
       }
     }
@@ -79,12 +84,16 @@
   // First determine harmonic rhythm, independently of register or voice leading.
   // Each state ends a whole chord span. A short slide costs very little within
   // that span, so it does not generate a new borrowed chord at every semitone.
-  function fit(n, chord) {
+  function fit(n, chord, bloom) {
     const tone = chord.tones.indexOf(pc(n.midi));
     const interval = pc(n.midi - chord.base);
     const tension = tone >= 0 ? 0 : [2, 9].includes(interval) ? 2.2
       : [5, 10].includes(interval) ? 2.65 : 3.65;
-    return weight(n) * (chord.bias + tension);
+    // A held non-chord tone can make even a correctly detected key sound
+    // wrong. Prefer a different harmony when it would rub against a triad.
+    const rub = bloom && tone < 0 && duration(n) >= .18 &&
+      chord.tones.some(t => [1, 6, 11].includes(pc(n.midi - t)));
+    return weight(n) * (chord.bias + tension + (rub ? 2.8 : 0));
   }
 
   function change(a, b) {
@@ -96,15 +105,16 @@
     return .83;
   }
 
-  function progression(notes, key) {
+  function progression(notes, chords, bloom) {
     const length = notes.length;
     const paths = [[]];
+    const localCosts = chords.map(c => notes.map(n => fit(n, c, bloom)));
     for (let end = 1; end <= length; end++) {
       const last = notes[end - 1];
-      paths[end] = key.chords.map(c => {
+      paths[end] = chords.map((c, j) => {
         let cost = Infinity, prev, from, sum = 0;
         for (let i = end - 1; i >= 0; i--) {
-          sum += fit(notes[i], c);
+          sum += localCosts[j][i];
           const span = last.end - notes[i].start;
           const short = (i || end < length) ? Math.max(0, .58 - span) * 2.4 : 0;
           const local = sum + short;
@@ -275,24 +285,37 @@
     });
   }
 
-  function arrange(input, key = 'auto', allowBorrow = false) {
+  // Both styles share the same phrase boundaries. Bloom needs only the
+  // chord path, not a complete second arrangement of the same melody.
+  function plan(input, key = 'auto', bloom = false) {
     const notes = structuralNotes(input);
     if (key === 'auto') key = guessKey(notes);
-    const harmony = tonality(key);
-    // A sustained flattened second can be the third of a minor subtonic.
-    // Offer it only to a phrase that supplies the evidence for that third.
-    const borrowed=allowBorrow && key.endsWith(':min') && harmony.chords.find(c=>c.degree===6);
-    const parts = [[], [], [], [], []], chords = [];
+    const harmony = tonality(key), phrases = [];
     for (let i = 0; i < notes.length;) {
       let end = i + 1;
       while (end < notes.length && !breath(notes[end - 1], notes[end])) end++;
       const phrase = notes.slice(i, end);
-      let options=harmony;
-      if(borrowed && phrase.some(n=>duration(n)>=.3 && pc(n.midi-borrowed.base)===3)){
-        const r=borrowed.base;
-        options={chords:[...harmony.chords,{...borrowed,tones:[r,pc(r+3),pc(r+7)],name:borrowed.name+'m',bias:.35}]};
+      const chords = harmony.chords.slice();
+      // Borrow a parallel third only when a sustained chromatic melody
+      // actually supplies it. Brief anticipations keep the original key.
+      if (bloom) for (const c of harmony.chords) {
+        const minor = c.name.endsWith('m'), third = pc(c.base + (minor ? 4 : 3));
+        if (chords.some(x => x.tones[1] === third) || harmony.scale.includes(third)) continue;
+        if (phrase.some(n => duration(n) >= .28 && pc(n.midi) === third)) {
+          chords.push({...c, tones:[c.base, third, c.tones[2]], bias:.52,
+            name:minor ? c.name.slice(0,-1) : c.name+'m'});
+        }
       }
-      const plan = progression(phrase, options);
+      phrases.push({phrase, plan:progression(phrase, chords, bloom)});
+      i = end;
+    }
+    return {key, harmony, phrases};
+  }
+
+  function arrange(input, requested = 'auto') {
+    const {key, harmony, phrases} = plan(input, requested);
+    const parts = [[], [], [], [], []], chords = [];
+    for (const {phrase, plan} of phrases) {
       const path = voicing(phrase, plan, harmony);
       plan.forEach((c, j) => {
         const n = phrase[j];
@@ -302,10 +325,9 @@
       for (let j = 0; j < 3; j++) backing(phrase, path, j, parts[j]);
       ornaments(phrase, path, plan, harmony, parts[3]);
       responses(phrase, path, plan, harmony, parts[4]);
-      i = end;
     }
     return { key, chords, parts };
   }
 
-  globalThis.HarmonyArrange = { arrange,guessKey };
+  globalThis.HarmonyArrange = { arrange, guessKey: notes => guessKey(structuralNotes(notes)), plan };
 })();

@@ -83,7 +83,7 @@ self.onmessage = ({ data }) => {
     const pair=data.pair;
     const leadEnv=bloom&&!pair?HarmonyPhrasing.dynamics(analysis,0):data.score?.envelopes?.[0];
     const tracks = pair?[]:[HarmonyPolish.finish(samples.slice(),RATE,analysis,0,leadEnv)];
-    if(bloom)analysis.correction=new Float32Array(analysis.frames.length);
+    analysis.correction=bloom && data.tune!==false ? new Float32Array(analysis.frames.length) : null;
     const tuned=HarmonyPhrasing.retune(tracks[0],RATE,analysis);
     parts.forEach((notes, i) => {
       if(pair && i!==1 && i!==2)return;

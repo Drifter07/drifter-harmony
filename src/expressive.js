@@ -5,76 +5,69 @@
   const pc=n=>((n%12)+12)%12;
   const duration=n=>n.end-n.start;
   const choose=(items,cost)=>items.reduce((a,b)=>cost(a)<=cost(b)?a:b);
-  const pitchClass=name=>'CDEFGAB'.indexOf(name[0]);
-  const rootOf=name=>pc([0,2,4,5,7,9,11][pitchClass(name)]+(name.includes('♭')?-1:name.includes('♯')?1:0));
   function put(part,start,end,midi) {
     if(end<=start)return;
     const prev=part[part.length-1];
     if(prev && midi===prev.midi && start-prev.end<.086)prev.end=end;
     else part.push({start,end,midi});
   }
-  function region(notes,name){
-    const root=rootOf(name);
-    return {start:notes[0].start,end:notes.at(-1).end,notes,name,root,
-      tones:[root,pc(root+(name.endsWith('m')?3:4)),pc(root+7)]};
-  }
-  function groups(notes){
+  // Keep common tones across syllables, but let a large melodic leap or
+  // a sustained dissonance trigger a new inversion inside the same chord.
+  function groups(phrase, plan){
     const result=[];
-    for(let i=0;i<notes.length;){
+    for(let i=0;i<phrase.length;){
+      const {base:root,tones,name}=plan[i];
       let j=i+1;
-      while(j<notes.length){
-        const elapsed=notes[j].start-notes[i].start;
-        const remaining=notes.at(-1).end-notes[j].start;
-        if(remaining>=.49 && elapsed>=.67 && (elapsed>1.13 ||
-          (notes[j].midi!==notes[j-1].midi && (duration(notes[j])>=.36 ||
-          Math.abs(notes[j].midi-notes[j-1].midi)>=4))))break;
+      while(j<phrase.length && plan[j]===plan[i]){
+        const n=phrase[j], elapsed=n.start-phrase[i].start;
+        const step=Math.abs(n.midi-phrase[j-1].midi);
+        if(elapsed>=.18 && duration(n)>=.16 && (step>=5 ||
+          (step && (duration(n)>=.34 || duration(phrase[j-1])>=.43))))break;
+        if(elapsed>=1.13 && phrase.at(-1).end-n.start>=.49)break;
         j++;
       }
-      result.push(notes.slice(i,j));i=j;
+      result.push({start:phrase[i].start,end:phrase[j-1].end,notes:phrase.slice(i,j),root,tones,name});
+      i=j;
     }
     return result;
   }
-  // A long tonic preceding a dominant can open into a chain of related
-  // diatonic chords. Prefer shared tones and falling fifths. Preserve cadences.
-  function plan(notes,base,scale,names){
-    const segments=[];
-    base.chords.forEach((c,i)=>{
-      const group=notes.filter(n=>n.start>=c.start && n.end<=c.end &&
-        base.parts[0].some(x=>x.start<n.end && n.start<x.end));
-      const chunks=groups(group);
-      const next=base.chords[i+1];
-      const approach=rootOf(c.name)===scale[0] && next && rootOf(next.name)===scale[4]
-        && next.start-c.end<.24 && duration(c)>1.9;
-      let previous;
-      for(const [k,chunk] of chunks.entries()){
-        const original=region(chunk,c.name);
-        let selected=original;
-        if(approach && chunks.length>1){
-          const candidates=[original];
-          for(const degree of [1,2,3,5]){
-            const r=scale[degree],third=pc(scale[(degree+2)%7]-r);
-            if(pc(scale[(degree+4)%7]-r)!==7)continue;
-            candidates.push(region(chunk,names[r]+(third===3?'m':'')));
+
+  // On long tonic spans leading to V, use a related chord if it
+  // supports the next landing. Leave passing notes on the lead alone.
+  function approach(phrase, plan, harmony){
+    const {scale,chords}=harmony;
+    for(let i=0;i<plan.length;){
+      let j=i+1;
+      while(plan[j]===plan[i])j++;
+      if(plan[i]===chords[0] && plan[j]?.degree===4 && phrase[j-1].end-phrase[i].start>1.9){
+        const dominant=phrase[j].start;
+        let split=i+1;
+        while(split<j && (phrase[split].start-phrase[i].start<.65 ||
+          (duration(phrase[split])<.34 && Math.abs(phrase[split].midi-phrase[split-1].midi)<4)))split++;
+        if(split<j && dominant-phrase[split].start>=.45){
+          for(const [a,b] of [[i,split],[split,j]]){
+            const candidates=chords.filter(c=>[0,1,2,3,5].includes(c.degree));
+            const part=phrase.slice(a,b);
+            const chord=choose(candidates,c=>{
+              const seventh=scale[(c.degree+6)%7];
+              let cost=c.degree===0?.21:0;
+              if(a===i && c.tones.includes(pc(part[0].midi)))cost-=.16;
+              if(a===split && [1,3].includes(c.degree))cost-=.38;
+              if(c.degree===5)cost-=.10;
+              if(a>0 && c===plan[a-1])cost+=.32;
+              for(const n of part){
+                const tone=pc(n.midi);
+                const rub=duration(n)>=.18 && c.tones.some(m=>[1,6,11].includes(pc(tone-m)));
+                cost+=duration(n)*(c.tones.includes(tone)?0:tone===seventh?.38:rub?5:1.7);
+              }
+              return cost;
+            });
+            plan.fill(chord,a,b);
           }
-          selected=choose(candidates,s=>{
-            const seventh=scale[(scale.indexOf(s.root)+6)%7];
-            let cost=0;
-            for(const n of chunk){
-              const tone=pc(n.midi);
-              cost+=duration(n)*(s.tones.includes(tone)?0:tone===seventh?.35:1.45);
-              if(n===chunk[0] && s.tones.includes(tone))cost-=.12;
-            }
-            if(s.root===scale[0])cost+=.16;
-            if(previous===s.root)cost+=.36;
-            if(pc(s.root-previous)===5)cost-=.28;
-            if(k===chunks.length-1 && [scale[1],scale[3]].includes(s.root))cost-=.42;
-            return cost;
-          });
         }
-        segments.push(selected);previous=selected.root;
       }
-    });
-    return segments;
+      i=j;
+    }
   }
 
   // Re-evaluate only strings of sustained notes near a rounding boundary.
@@ -116,17 +109,20 @@
     for(const s of spans){
       const len=s.notes.reduce((v,n)=>v+duration(n),0);
       const center=s.notes.reduce((v,n)=>v+n.midi*duration(n),0)/len;
-      const ranges=[-10,-4.6,4.2].map((delta,j)=>{
+      const ranges=[-10.7,-4.6,4.2].map((delta,j)=>{
         const rows=[],desired=center+delta;
         for(let m=Math.max(20,Math.floor(desired)-7);m<=Math.min(108,desired+7);m++){
           if(!s.tones.includes(pc(m)))continue;
-          let cost=.16*Math.abs(m-desired)+(j===0 && pc(m)!==s.root ? .86 : 0);
+          let cost=.21*Math.abs(m-desired)+(j===0 && pc(m)!==s.root ? 1.45 : 0);
           for(const n of s.notes){
             const span=(n.midi-m)*(j===2?-1:1);
             const time=Math.max(0,n.end-Math.max(entrances[j],n.start));
-            const clash=span<1?6:span===1?10:span===2?1.8:0;
-            const tension=[1,11].includes(pc(span))?5:pc(span)===6?3.5:0;
-            cost+=(clash+tension+.52*Math.max(0,span-[13,8,8][j]))*time/len;
+            const clash=span<0?13:span===0?8:span===1?14:span===2?2.4:0;
+            // A wide major seventh above the root is intentional colour.
+            const seventh=j===0 && span===11 && pc(m)===s.root && duration(n)>.38 &&
+              s.tones.includes(pc(s.root+4));
+            const tension=seventh?.35:[1,11].includes(pc(span))?16:pc(span)===6?13:0;
+            cost+=(clash+tension+1.2*Math.max(0,span-[12,8,8][j]))*time/len;
           }
           rows.push({m,cost});
         }
@@ -144,7 +140,7 @@
           let penalty=a.cost;
           for(let j=0;j<3;j++){
             const step=Math.abs(pitches[j]-a.pitches[j]);
-            penalty+=.11*step+.32*Math.max(0,step-5)+(step ? .13 : 0);
+            penalty+=.13*step+1.8*Math.max(0,step-5)+(step ? .24 : 0);
           }
           if(penalty<move){move=penalty;parent=a;}
         }
@@ -197,12 +193,10 @@
     for(let m=Math.max(20,pitches[0]+1,anchor.midi-11);m<=Math.min(108,anchor.midi+8);m++){
       if(!options.includes(pc(m)) || pitches.includes(m))continue;
       if(pitches.some(p=>[1,11].includes(pc(p-m))))continue;
+      if(group.some(n=>[1,6,11].includes(pc(n.midi-m))))continue;
       let cost=.24*Math.abs(m-prior)+.16*Math.abs(m-anchor.midi+3);
       if(pc(m)===tint?.extension)cost-=.93;
-      for(const n of group){
-        const d=pc(m-n.midi);
-        cost+=(m===n.midi?5:[1,11].includes(d)?14:d===6?8:0)*duration(n);
-      }
+      for(const n of group)if(m===n.midi)cost+=5*duration(n);
       choices.push({m,cost});
     }
     if(!choices.length)return;
@@ -231,37 +225,32 @@
   }
 
   function arrange(notes,key='auto'){
-    const base=HarmonyArrange.arrange(notes,key,true);
-    if(!notes.length)return base;
-    const tonic=Number(base.key.split(':')[0]),minor=base.key.endsWith('min');
-    const scale=(minor?[0,2,3,5,7,8,10]:[0,2,4,5,7,9,11]).map(d=>pc(tonic+d));
-    const names=([2,4,7,9,11].includes(pc(tonic+(minor?3:0)))
-      ? 'C C♯ D D♯ E F F♯ G G♯ A A♯ B' : 'C D♭ D E♭ E F G♭ G A♭ A B♭ B').split(' ');
-    const spans=plan(notes,base,scale,names);
+    const {key:resolved,harmony,phrases}=HarmonyArrange.plan(notes,key,true);
+    const {scale}=harmony;
     const parts=[[],[],[],[],[]],chords=[];
-    for(let i=0;i<spans.length;){
-      let end=i+1;
-      while(end<spans.length && spans[end].start-spans[end-1].end<.24)end++;
-      const start=spans[i].start,d=spans[end-1].end-start;
-      const delays=i===0?[.29,.13,.2]:[.018,.059,.14];
-      const entries=spans.slice(i,end).flatMap(s=>s.notes.map(n=>n.start));
+    for(const {phrase:line,plan} of phrases){
+      approach(line,plan,harmony);
+      const phrase=groups(line,plan);
+      const start=line[0].start,d=line.at(-1).end-start;
+      const delays=chords.length===0?[.29,.13,.2]:[.018,.059,.14];
+      const entries=line.map(n=>n.start);
       const entrances=delays.map((f,j)=>{
         const time=start+Math.min(f*d,[1.06,.48,.73][j]);
         const onset=choose(entries,t=>Math.abs(t-time));
         return Math.abs(onset-time)<.23?onset:time;
       });
-      const phrase=spans.slice(i,end);
       const path=voicings(phrase,entrances);
       const echo=choose(entries,t=>Math.abs(t-(start+d-Math.min(d*.64,3.3))));
       const focus=choose(phrase,s=>-Math.max(...s.notes.map(duration))-.11*(s.end-start)/d);
-      const order=phrase.slice().sort((a,b)=>Math.abs(a.start-focus.start)-Math.abs(b.start-focus.start));
-      for(let k=i;k<end;k++){
-        const s=spans[k],ending=k===end-1;
-        const pitches=path[k-i];
+      const order=phrase.map((s,k)=>k).sort((a,b)=>
+        Math.abs(phrase[a].start-focus.start)-Math.abs(phrase[b].start-focus.start));
+      for(let k=0;k<phrase.length;k++){
+        const s=phrase[k],ending=k===phrase.length-1;
+        const pitches=path[k];
         for(let j=0;j<3;j++){
           const at=Math.max(entrances[j],s.start);
           // Do not drag in an entire chord when the lead leaps through it.
-          if(s.end-at<.19 && k===i && end>i+1)continue;
+          if(s.end-at<.19 && k===0 && phrase.length>1)continue;
           if(s.end-at>=Math.min(.145,d*.14))put(parts[j],at,s.end,pitches[j]);
         }
         const tint=colour(s,scale,ending);
@@ -269,19 +258,20 @@
         const last=chords.at(-1);
         if(last && last.name===s.name && s.start-last.end<.24)last.end=s.end;
         else chords.push({start:s.start,end:s.end,name:s.name});
-
       }
       const seen=parts[3].length;
-      for(const s of order){
+      for(const k of order){
+        const s=phrase[k];
         if(s.end>entrances[2]+.38 && s.start>=start+Math.min(d*.12,.63))
-          ornament(s,parts[3],path[phrase.indexOf(s)],scale,parts[4]);
+          ornament(s,parts[3],path[k],scale,parts[4]);
         if(parts[3].length>seen)break;
       }
-      i=end;
     }
-    // Very short melodies may contain no sustained vowel or response window.
-    parts.forEach((p,i)=>{if(!p.length)parts[i]=base.parts[i];});
-    return {key:base.key,parts,chords};
+    // On a very short take, double a compatible foundation pitch instead
+    // of inserting an ornament from a different chord progression.
+    if(!parts[3].length && parts[2].length)parts[3].push({...choose(parts[2],n=>-duration(n))});
+    if(!parts[4].length && parts[1].length)parts[4].push({...choose(parts[1],n=>-duration(n))});
+    return {key:resolved,parts,chords};
   }
   globalThis.HarmonyExpressive={arrange,guide};
 })();
