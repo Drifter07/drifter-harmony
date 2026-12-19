@@ -217,10 +217,11 @@
     const a = notes[j], b = notes[j + 1];
     if (!a || !b || a.midi === b.midi) return n.midi;
     if(voice!=null){
-      const width=Math.min(.067+.005*Math.abs(a.midi-b.midi),.45*(a.end-a.start),.45*(b.end-b.start));
-      const shift=[.009,.002,-.007,.011,.019][voice];
+      const width=Math.min(.035+.003*Math.abs(a.midi-b.midi),.4*(a.end-a.start),.4*(b.end-b.start));
+      const shift=[.004,.001,-.003,.005,.008][voice];
       const path=ease(.5+(t-a.end-shift)/(2*width));
-      const u=Math.abs(ref.boundary-a.end)<.012?mix(path,ref.u,.77):path;
+      const aligned=Math.abs(ref.boundary-a.end)<.012;
+      const u=aligned ? mix(path,ref.u,.77) : path;
       return mix(a.midi,b.midi,u);
     }
     if (Math.abs(ref.boundary - a.end) < 0.012) return mix(a.midi, b.midi, ref.u);
@@ -286,8 +287,10 @@
     let prev = pitches[0];
     for (let j = 1; j + 1 < pitches.length; j++) {
       const here = pitches[j];
-      const side = prev + pitches[j + 1];
-      pitches[j] = guide ? .12 * side + .76 * here : .22 * side + .56 * here;
+      const next = pitches[j+1];
+      // Keep steady vibrato responsive while damping a sudden contour jump.
+      const weight = guide ? .12 + .18 * ease(Math.abs(next - prev) - .45) : .22;
+      pitches[j] = weight * (prev + next) + (1 - 2 * weight) * here;
       prev = here;
     }
     return { pitches, start };
@@ -465,30 +468,18 @@
       while (i < partNotes.length) {
         const prev = notes.at(-1), next = partNotes[i];
         const gap = next.start - prev.end;
-        if (gap > (analysis.guide ? .175 : .085) || (gap >= 1 / sampleRate &&
+        if (gap > (analysis.guide ? .035 : .085) || (gap >= 1 / sampleRate &&
             !(data.ends.has(Math.round(prev.end * sampleRate)) &&
               data.starts.has(Math.round(next.start * sampleRate))))) break;
         prev.end = (prev.end + next.start) / 2;
         notes.push({ ...next, start: prev.end });
         i++;
       }
-      let start = Math.max(0, Math.round(notes[0].start * sampleRate));
-      let end = Math.min(samples.length, Math.round(notes.at(-1).end * sampleRate));
+      // A voiced run may begin a syllable before the scored entrance.
+      // Clip pitched synthesis to the score, borrowing only adjacent consonants.
+      const start = Math.max(0, Math.round(notes[0].start * sampleRate));
+      const end = Math.min(samples.length, Math.round(notes.at(-1).end * sampleRate));
       while (r < data.runs.length && data.runs[r].end <= start) r++;
-      if (analysis.guide && data.runs[r]) {
-        const onset=data.runs[r].start;
-        const prior=partNotes[i-notes.length-1]?.end||0;
-        if(start-onset>0 && start-onset<.24*sampleRate && onset>=prior*sampleRate)start=onset;
-        const last=analysis.frames[Math.round(end/data.hop)];
-        if(last?.midi!=null){
-          const bound=Math.min(samples.length,Math.round((partNotes[i]?.start??Infinity)*sampleRate));
-          for(let f=Math.ceil(end/data.hop);f<analysis.frames.length && f*data.hop<end+.066*sampleRate;f++){
-            if(analysis.frames[f].midi==null){
-              end=Math.min(bound,Math.max(end,Math.round((f-.5)*data.hop)));break;
-            }
-          }
-        }
-      }
       for (let k = r; k < data.runs.length && data.runs[k].start < end; k++) {
         const run = data.runs[k];
         const lo = Math.max(start, run.start), hi = Math.min(end, run.end);

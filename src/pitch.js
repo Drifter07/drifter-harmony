@@ -163,11 +163,65 @@
     }
   }
 
+  // A short register excursion with close neighbours can be a harmonic
+  // swap. At 10 ms per frame, check 50–600 ms excursions, allowing a
+  // consonant gap of 80 ms. The surrounding 350 ms on each side must
+  // support the same register before we look for a competing period.
+  function repairPeriods(frames, data) {
+    const corr = new Float64Array(Math.ceil(data.rate / LOW_HZ) + 2);
+    for (let i = 1; i < frames.length; i++) {
+      const m = frames[i].midi;
+      if (m == null) continue;
+      let a = i - 1;
+      while (a >= 0 && frames[a].midi == null && i - a <= 8) a--;
+      if (a < 0 || frames[a].midi == null) continue;
+      const step = frames[a].midi - m;
+      // A second source can make several cycles look like one. For
+      // higher ratios require a very brief, nearly exact harmonic match.
+      const ratio = step > 17 ? Math.round(2 ** (step / 12)) : 2;
+      const delta = Math.sign(step) * 12 * Math.log2(ratio);
+      if (ratio > 5 || Math.abs(step - delta) > (ratio > 2 ? .8 : 3.5)) continue;
+      let b = i + 1;
+      while (b < frames.length && b - i < 60 && frames[b].midi != null && Math.abs(frames[b].midi - m) < 4) b++;
+      if (ratio > 2 && b - i > 13) continue;
+      let right = b;
+      while (right < frames.length && frames[right].midi == null && right - b < 8) right++;
+      if (b - i < 5 || frames[right]?.midi == null || Math.abs(frames[right].midi - m - delta) > (ratio > 2 ? .8 : 3.5)) continue;
+      let nearby = 0, support = 0;
+      for (let j = Math.max(0, i - 35); j < Math.min(frames.length, b + 35); j++) {
+        if ((j >= i && j < b) || frames[j].midi == null) continue;
+        nearby++;
+        if (Math.abs(frames[j].midi - m - delta) < 5) support++;
+      }
+      if (support < Math.max(12, nearby * 0.65)) continue;
+      // A doubled period also fits real high notes. Require the longer
+      // period to improve the fit, or a weak match when moving upward.
+      let votes = 0;
+      for (let k = i + 1; k < b - 1; k++) {
+        const f = frames[k];
+        const options = peaks(data, data.pad + Math.round(f.t * data.rate), corr);
+        const alt = options.find(p => Math.abs(p.midi - f.midi - delta) < 0.4);
+        if (alt && (ratio > 2 ? alt.confidence > .74 : delta > 0
+          ? f.confidence < 0.96 && alt.confidence > f.confidence - 0.10
+          : alt.confidence > 0.96 && alt.confidence > f.confidence + 0.015)) votes++;
+      }
+      if (votes >= Math.max(2, (b - i - 2) * (ratio > 2 ? .35 : delta > 0 ? .22 : .16))) {
+        for (let k = i; k < b; k++) frames[k].midi += delta;
+      }
+      i = b - 1;
+    }
+  }
+
   // Reject isolated, weak pitches far outside the nearby singer's register.
   // This helps in pauses with a resonant room or a faint backing part. Keep
   // quiet notes that are strongly periodic or reach the foreground themselves.
   function removeBackground(frames, hop) {
     const radius = Math.round(1.5 / hop);
+    // The recording-wide reference catches noise far from the last note.
+    // A periodic or locally supported quiet phrase is still protected.
+    const foreground = frames.filter(f => f.midi != null && f.confidence > 0.9)
+      .map(f => f.rms).sort((a, b) => a - b);
+    const weak = (foreground[Math.floor(foreground.length * 0.8)] || 0) * 0.02;
     const keep = frames.map((f, i) => {
       if (f.midi == null || f.confidence > 0.96) return true;
       let loud = 0;
@@ -177,7 +231,7 @@
         if (Math.abs(f.midi - g.midi) < 10.5) return true;
         loud++;
       }
-      return loud < 8;
+      return loud < 8 && f.rms >= weak;
     });
     frames.forEach((f, i) => {
       if (!keep[i]) {
@@ -371,6 +425,7 @@
       frames.push({ t: i * hop, midi: null, confidence: 0, rms });
     }
     track(data, frames, hop);
+    repairPeriods(frames, data);
     removeBackground(frames, hop);
     return { frames, notes: segmentFrames(frames, hop, duration), hop };
   }

@@ -2,6 +2,11 @@
 
 ## Unreleased · 2026-12-19
 
+- Check for competing periods before accepting a temporary register change. Reject quiet background tones after a long pause. A slide must settle before it can suggest a borrowed chord.
+- Place the three main backing voices note by note. Keep entrances out of the previous syllable, respect rests, and avoid large jumps in sung answers. New Bloom mixes have a closer midrange, less bass and less room. Existing saved mix settings are preserved.
+
+修复倍频误读、停唱后的环境声误触发和声部抢入。渐入合唱按主旋律逐音安排三个基础声部，减少宽跳和滑音引发的意外换和弦。新建渐入合唱降低低声部和空间效果，突出中声部，保留已存作品的混音设置。
+
 - Bloom now follows the audible lead through vibrato, glides and tuning changes. Voicings account for held chromatic notes, register and the size of each singer’s next step.
 - Reduced octave errors on weak fundamentals and kept short consonants and clipped vowel endings intact. Reused a full-length audio buffer and optimized pitch tracking, synthesis and spectrum calculations.
 

@@ -90,3 +90,27 @@ test('the contextual note centre also determines the direction of gentle tuning'
   const lead=HarmonyPhrasing.retune(samples,rate,analysis);
   assert.ok(midi(lead,.25)<60.45);
 });
+
+test('a continuous voiced run cannot pull Bloom into the previous word or a scored rest',()=>{
+  const {samples,analysis}=take(()=>60,1);
+  analysis.notes=analysis.guide=[
+    {start:0,end:.2,midi:60}, {start:.2,end:.46,midi:60}, {start:.57,end:1,midi:60}
+  ];
+  const part=HarmonyVoice.render(samples,rate,analysis,[
+    {start:.2,end:.46,midi:55}, {start:.57,end:1,midi:59}
+  ],1);
+  for(const [start,end] of [[0,.2],[.46,.57]]) {
+    assert.ok(part.subarray(Math.round(rate*start),Math.round(rate*end)).every(v=>v===0));
+  }
+  assert.ok(Math.abs(midi(part,.34)-55)<.1);
+  assert.ok(Math.abs(midi(part,.78)-59)<.1);
+});
+
+test('a bass change under a sustained lead lands on both sides of the transition',()=>{
+  const {samples,analysis}=take(()=>60,1);
+  const part=HarmonyVoice.render(samples,rate,analysis,[
+    {start:0,end:.5,midi:48}, {start:.5,end:1,midi:53}
+  ],0);
+  assert.ok(Math.abs(midi(part,.45)-48)<.18);
+  assert.ok(Math.abs(midi(part,.55)-53)<.18);
+});

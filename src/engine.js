@@ -76,7 +76,7 @@ self.onmessage = ({ data }) => {
     const requested=data.pair?.key || data.key || 'auto';
     const center=bloom && requested==='auto'?HarmonyArrange.guessKey(analysis.notes):requested;
     const guide=bloom?planner.guide(analysis,center):analysis.notes;
-    const {key,chords,parts}=data.pair||data.score||planner.arrange(guide,center);
+    const {key,chords,parts}=data.pair||data.score||planner.arrange(guide,center,analysis.frames);
     analysis.guide=bloom?guide:null;
     analysis.levels=analysis.frames.filter(f=>f.midi!=null).map(f=>f.rms).sort((a,b)=>a-b);
     // A slide comparison shares the exact score, lead, bass, responses and mix.

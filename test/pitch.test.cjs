@@ -60,3 +60,40 @@ test('weak noisy leakage is rejected while a soft clear vowel remains', () => {
   assert.equal(frames[75].midi, null);
   assert.ok(Math.abs(frames[125].midi - 60) < .1);
 });
+
+test('a weak fundamental can fade into H2 without a temporary octave leap', () => {
+  const weak = [.125, 1, .08, .1], hidden = [.02, 1, .02, .05];
+  const { notes, frames } = sing(1, t => t < .4 || t > .59 ? [70]
+    : [70, .2, .01, t < .44 || t > .55 ? weak : hidden]);
+  assert.deepEqual(notes.map(n => n.midi), [70]);
+  assert.ok(Math.abs(frames[50].midi - 70) < .2);
+});
+
+test('a faint noisy whistle after a long pause does not become a note', () => {
+  const { notes } = sing(3, t => t < 1 ? [55] : t < 2.6 ? [55, 0] : [86, .002, .8]);
+  assert.deepEqual(notes.map(n => n.midi), [55]);
+});
+
+test('brief bleed near the fifth does not pull a sustained vowel down an octave', () => {
+  let seed = 19;
+  const samples = Float32Array.from({ length: 48000 }, (_, i) => {
+    const t = i / 48000, phase = 2 * Math.PI * 293.66477 * t;
+    const voice = Math.sin(phase) + .3 * Math.sin(2 * phase) + .2 * Math.sin(3 * phase);
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    const bleed = .24 * Math.sin(1.47 * phase) + seed / 2147483648 - 1;
+    return .3 * (voice + (t > .3 && t < .6 ? bleed : 0));
+  });
+  assert.deepEqual(analyze(samples, 48000).notes.map(n => n.midi), [62]);
+});
+
+test('a shorter competing period needs support from both sides of a vowel', () => {
+  const samples=Float32Array.from({length:48000},(_,i)=>{
+    const w=2*Math.PI*349*i/48000;
+    const echo=i>=22080 && i<25920 ? .34*Math.sin(.6*w) : 0;
+    return .3*(Math.sin(w)+.3*Math.sin(2*w)+echo);
+  });
+  const {notes}=analyze(samples,48000);
+  assert.deepEqual(notes.map(n=>n.midi),[65]);
+  const jump=sing(1,t=>[t>=.4 && t<.5 ? 37 : 65]);
+  assert.deepEqual(jump.notes.map(n=>n.midi),[65,37,65]);
+});

@@ -56,3 +56,48 @@ test('Bloom respects breaths and keeps all three foundation voices in order', ()
     }
   }
 });
+
+test('a moving lead cannot pass the middle voice or leave a bass more than an octave below it', () => {
+  const line=melody(55,[6,13,14,13,11,5,7,9,4,2,4,6,9],[.72,.28,.22,1,.64,.12,.16,.2,.19,.19,.28,.43,.71]);
+  const {parts}=HarmonyExpressive.arrange(line,'4:maj');
+  for(const n of line){
+    const voices=parts.map(p=>at(p,(n.start+n.end)/2)?.midi);
+    for(const [j,lo,hi] of [[0,-12,-7],[1,-9,-3],[2,3,9]]){
+      if(voices[j]===undefined)continue;
+      assert.ok(voices[j]-n.midi>=lo && voices[j]-n.midi<=hi);
+    }
+    for(const m of voices.filter(Number.isFinite))
+      assert.ok(![1,6,11].includes(interval(m,n.midi)));
+  }
+});
+
+test('an answering singer never jumps an octave between adjacent syllables', () => {
+  const line=melody(61,[0,5,7,0,2,5,7,3,4,-2,0,-3,-5,-3],[.47,.16,.59,.52,.95,.14,.62,.15,.64,.2,.33,.77,.13,.37]);
+  const answer=HarmonyExpressive.arrange(line,'1:maj').parts[4];
+  for(let i=1;i<answer.length;i++){
+    if(answer[i].start-answer[i-1].end<.24)
+      assert.ok(Math.abs(answer[i].midi-answer[i-1].midi)<=5);
+  }
+});
+
+test('a sharp phrase does not turn a borderline scale step into a borrowed chord', () => {
+  const notes=melody(60,[0,2,4,6,7,9,7,6,4]);
+  const frames=Array.from({length:360},(_,i)=>{
+    const k=Math.floor(i/40);
+    return {midi:notes[k].midi+(k===3 ? -.45 : k===7 ? .01 : .22),confidence:.99,t:i/100};
+  });
+  const guide=HarmonyExpressive.guide({notes,frames},'0:maj');
+  assert.equal(guide[3].midi,65);
+  assert.equal(guide[7].midi,66);
+});
+
+test('a descending slide does not supply a stable raised third for a whole borrowed chord', () => {
+  const line=melody(60,[4,4,1,0,-1,0],[.3,.64,.43,.22,.6,.35]);
+  const frames=Array.from({length:254},(_,i)=>({
+    confidence:.98, midi:i<94 ? 64 : i<137 ? 61.8-1.7*(i-94)/43 : i<159 ? 60 : i<219 ? 59 : 60
+  }));
+  const withSlide=HarmonyExpressive.arrange(line,'0:maj',frames);
+  assert.ok(!withSlide.chords.some(c=>c.name==='A'));
+  for(let j=94;j<137;j++) frames[j].midi=61;
+  assert.ok(HarmonyExpressive.arrange(line,'0:maj',frames).chords.some(c=>c.name==='A'));
+});
