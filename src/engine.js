@@ -76,14 +76,14 @@ self.onmessage = ({ data }) => {
     const requested=data.pair?.key || data.key || 'auto';
     const center=bloom && requested==='auto'?HarmonyArrange.guessKey(analysis.notes):requested;
     const guide=bloom?planner.guide(analysis,center):analysis.notes;
-    const {key,chords,parts}=data.pair||data.score||planner.arrange(guide,center);
+    const {key,chords,parts}=data.pair||data.score||planner.arrange(guide,center,analysis.frames);
     analysis.guide=bloom?guide:null;
     analysis.levels=analysis.frames.filter(f=>f.midi!=null).map(f=>f.rms).sort((a,b)=>a-b);
     // A slide comparison shares the exact score, lead, bass, responses and mix.
     const pair=data.pair;
     const leadEnv=bloom&&!pair?HarmonyPhrasing.dynamics(analysis,0):data.score?.envelopes?.[0];
     const tracks = pair?[]:[HarmonyPolish.finish(samples.slice(),RATE,analysis,0,leadEnv)];
-    if(bloom)analysis.correction=new Float32Array(analysis.frames.length);
+    analysis.correction=bloom && data.tune!==false ? new Float32Array(analysis.frames.length) : null;
     const tuned=HarmonyPhrasing.retune(tracks[0],RATE,analysis);
     parts.forEach((notes, i) => {
       if(pair && i!==1 && i!==2)return;

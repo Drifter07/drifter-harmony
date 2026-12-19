@@ -44,9 +44,14 @@
         : [1, -1.4, .35, -1.2, .78, .47, -1.25, .84, -1, .4, -.7, .24];
       for (let root = 0; root < 12; root++) {
         let s = counts.reduce((sum, w, j) => sum + w * weights[pc(j - root)], 0);
+        // A fragment often stops on the dominant or a suspended second.
+        // Give a complete tonic triad more weight than an isolated last note.
+        const third = pc(root + (minor ? 3 : 4));
+        const support = Math.min(counts[root], counts[third], counts[pc(root+7)]);
+        s += Math.min(.85, 1.6 * support);
         if (pc(notes[0].midi) === root) s += Math.min(.32, weight(notes[0]));
         const end = notes[notes.length - 1];
-        if (pc(end.midi) === root) s += Math.min(1.1, 3.6 * weight(end));
+        if (pc(end.midi) === root) s += Math.min(.65 + Math.min(.45, support), 3.6 * weight(end));
         if (s > score) { score = s; key = root + (minor ? ':min' : ':maj'); }
       }
     }
@@ -79,12 +84,16 @@
   // First determine harmonic rhythm, independently of register or voice leading.
   // Each state ends a whole chord span. A short slide costs very little within
   // that span, so it does not generate a new borrowed chord at every semitone.
-  function fit(n, chord) {
+  function fit(n, chord, bloom) {
     const tone = chord.tones.indexOf(pc(n.midi));
     const interval = pc(n.midi - chord.base);
     const tension = tone >= 0 ? 0 : [2, 9].includes(interval) ? 2.2
       : [5, 10].includes(interval) ? 2.65 : 3.65;
-    return weight(n) * (chord.bias + tension);
+    // A held non-chord tone can make even a correctly detected key sound
+    // wrong. Prefer a different harmony when it would rub against a triad.
+    const rub = bloom && tone < 0 && duration(n) >= .18 &&
+      chord.tones.some(t => [1, 6, 11].includes(pc(n.midi - t)));
+    return weight(n) * (chord.bias + tension + (rub ? 2.8 : 0));
   }
 
   function change(a, b) {
@@ -96,25 +105,32 @@
     return .83;
   }
 
-  function progression(notes, key) {
+  function progression(notes, chords, bloom) {
     const length = notes.length;
     const paths = [[]];
+    const localCosts = chords.map(c => notes.map(n => fit(n, c, bloom)));
     for (let end = 1; end <= length; end++) {
       const last = notes[end - 1];
-      paths[end] = key.chords.map(c => {
+      paths[end] = chords.map((c, j) => {
+        // The step from scale degree two to a held tonic has a
+        // natural short dominant, even inside a slower progression.
+        const cadence = bloom && end === length-1 && c.degree === 4 &&
+          pc(last.midi - chords[0].base) === 2 && duration(last) >= .38 &&
+          pc(notes[end].midi) === chords[0].base && duration(notes[end]) >= .55;
+        const minSpan = bloom && !c.borrowed && !cadence ? .76 : .58;
         let cost = Infinity, prev, from, sum = 0;
         for (let i = end - 1; i >= 0; i--) {
-          sum += fit(notes[i], c);
+          sum += localCosts[j][i];
           const span = last.end - notes[i].start;
-          const short = (i || end < length) ? Math.max(0, .58 - span) * 2.4 : 0;
-          const local = sum + short;
-          if (sum > cost + .5) break; // accumulated fit can only increase
+          const short = (i || end < length) ? Math.max(0, minSpan - span) * 2.4 : 0;
+          const local = sum + short - (cadence ? .62 : 0);
+          if (sum > cost + (cadence ? 1.12 : .5)) break; // accumulated fit can only increase
           if (!i) {
             const onset = c.degree === 0 && c.tones.includes(pc(notes[0].midi)) ? -.33 : 0;
             if (local + onset < cost) { cost = local + onset; prev = null; from = 0; }
           } else {
             for (const a of paths[i]) {
-              const score = a.cost + change(a.c, c) + local;
+              const score = a.cost + change(a.c, c) + local + (bloom && !c.borrowed && !a.c.borrowed ? .24 : 0);
               if (score < cost) { cost = score; prev = a; from = i; }
             }
           }
@@ -137,12 +153,42 @@
   // out a fifth or use an inversion. Keep pitch shifting within an octave
   // wherever possible. A quick chromatic pickup may pass a major seventh
   // above a stationary bass, but avoid holding that interval on a long note.
-  function positions(n, chord, scale) {
+  function positions(n, chord, scale, bloom) {
     const p = n.midi;
     function tones(offsets) {
       const values = offsets.map(d => p + d);
       const exact = values.filter(v => chord.tones.includes(pc(v)));
       return exact.length ? exact : values.filter(v => scale.includes(pc(v)));
+    }
+    // For Bloom a chord can outlast several moving syllables. Keep each
+    // singer on their own side of the melody. Prefer an in-key passing
+    // tone when keeping a chord tone would force a large leap.
+    if (bloom) {
+      const candidates = (offsets) => offsets.map(d => p+d).filter(m => m>=20 && m<=108);
+      const lows = candidates([-12,-9,-8,-7]);
+      const mids = candidates([-3,-4,-5,-7,-8,-9]);
+      const highs = candidates([3,4,5,7,8,9]);
+      const tone = m => chord.tones.includes(pc(m));
+      const outside = m => tone(m) ? 0 : scale.includes(pc(m)) ? 1.8 : 5;
+      const clash = (a,b) => [1,6,11].includes(pc(a-b));
+      const rows = [];
+      for (const l of lows) for (const m of mids) {
+        if (m-l<3 || clash(l,m)) continue;
+        for (const h of highs) {
+          if (clash(h,l) || clash(h,m)) continue;
+          const pitches = [l,m,h];
+          const heard = pitches.map(pc);
+          const missing = chord.tones.reduce((sum,t,i) => sum +
+            (t===pc(p) || heard.includes(t) ? 0 : [1.8,1.45,.6][i]),0);
+          const spread = .11*Math.abs(p-l-10) + .21*Math.abs(p-m-4) + .17*Math.abs(h-p-4);
+          const range = .18*(Math.max(0,40-l) + Math.max(0,h-80));
+          const bass = pc(l)===chord.base ? 0 : .8;
+          const cost = spread + range + bass + missing + outside(l) + outside(m) + outside(h)
+            + (3-new Set(heard).size)*.32;
+          rows.push({pitches,cost:cost*Math.min(1.5,Math.max(.28,2.5*duration(n)))});
+        }
+      }
+      if (rows.length) return rows.sort((a,b)=>a.cost-b.cost).slice(0,12);
     }
     const lows = tones(duration(n) < .21 ? [-12, -9, -8, -7, -10, -11] : [-12, -9, -8, -7, -10]);
     const mids = tones([-3, -4, -5, -7, -8, -9, -2, -6]);
@@ -163,10 +209,10 @@
     return rows;
   }
 
-  function voicing(notes, plan, key) {
+  function voicing(notes, plan, key, bloom=false) {
     let previous = [];
     notes.forEach((n, i) => {
-      const current = positions(n, plan[i], key.scale);
+      const current = positions(n, plan[i], key.scale, bloom);
       for (const b of current) {
         if (pc(b.pitches[0]) === plan[i].base && (i === notes.length - 1 || !i)) b.cost -= .75;
         let cost = Infinity;
@@ -174,7 +220,9 @@
           let score = a.cost;
           for (let j = 0; j < 3; j++) {
             const move = Math.abs(b.pitches[j] - a.pitches[j]);
-            if (move) score += .19 + move * .13 + .34 * Math.max(0, move - 4);
+            if (move) score += bloom
+              ? .34 + move * .12 + .52 * Math.max(0,move-5)
+              : .19 + move * .13 + .34 * Math.max(0, move - 4);
           }
           if (score < cost) { cost = score; b.prev = a; }
         }
@@ -275,24 +323,49 @@
     });
   }
 
-  function arrange(input, key = 'auto', allowBorrow = false) {
+  // Both styles share phrase boundaries, but use different entrances and ornaments.
+  function plan(input, key = 'auto', bloom = false, frames) {
+    function settled(n) {
+      if (!frames) return true;
+      // A descending slide may round to a chromatic third without ever
+      // settling there. Require support across most of the note interior.
+      const lo = Math.ceil((n.start + .035) * 100);
+      const hi = Math.floor((n.end - .035) * 100);
+      let count = 0;
+      for (let i=lo; i<hi; i++) {
+        const f = frames[i];
+        if (f?.midi != null && f.confidence >= .75 && Math.abs(f.midi - n.midi) <= .42) count++;
+      }
+      return count >= (hi-lo)*.67;
+    }
     const notes = structuralNotes(input);
     if (key === 'auto') key = guessKey(notes);
-    const harmony = tonality(key);
-    // A sustained flattened second can be the third of a minor subtonic.
-    // Offer it only to a phrase that supplies the evidence for that third.
-    const borrowed=allowBorrow && key.endsWith(':min') && harmony.chords.find(c=>c.degree===6);
-    const parts = [[], [], [], [], []], chords = [];
+    const harmony = tonality(key), phrases = [];
     for (let i = 0; i < notes.length;) {
       let end = i + 1;
       while (end < notes.length && !breath(notes[end - 1], notes[end])) end++;
       const phrase = notes.slice(i, end);
-      let options=harmony;
-      if(borrowed && phrase.some(n=>duration(n)>=.3 && pc(n.midi-borrowed.base)===3)){
-        const r=borrowed.base;
-        options={chords:[...harmony.chords,{...borrowed,tones:[r,pc(r+3),pc(r+7)],name:borrowed.name+'m',bias:.35}]};
+      const chords = harmony.chords.slice();
+      // Borrow a parallel third only when a sustained chromatic melody
+      // actually supplies it. Brief anticipations keep the original key.
+      if (bloom) for (const c of harmony.chords) {
+        const minor = c.name.endsWith('m'), third = pc(c.base + (minor ? 4 : 3));
+        if (chords.some(x => x.tones[1] === third) || harmony.scale.includes(third)) continue;
+        if (phrase.some(n => duration(n) >= .28 && pc(n.midi) === third && settled(n))) {
+          chords.push({...c, tones:[c.base, third, c.tones[2]], bias:.52,borrowed:true,
+            name:minor ? c.name.slice(0,-1) : c.name+'m'});
+        }
       }
-      const plan = progression(phrase, options);
+      phrases.push({phrase, plan:progression(phrase, chords, bloom)});
+      i = end;
+    }
+    return {key, harmony, phrases};
+  }
+
+  function arrange(input, requested = 'auto') {
+    const {key, harmony, phrases} = plan(input, requested);
+    const parts = [[], [], [], [], []], chords = [];
+    for (const {phrase, plan} of phrases) {
       const path = voicing(phrase, plan, harmony);
       plan.forEach((c, j) => {
         const n = phrase[j];
@@ -302,10 +375,9 @@
       for (let j = 0; j < 3; j++) backing(phrase, path, j, parts[j]);
       ornaments(phrase, path, plan, harmony, parts[3]);
       responses(phrase, path, plan, harmony, parts[4]);
-      i = end;
     }
     return { key, chords, parts };
   }
 
-  globalThis.HarmonyArrange = { arrange,guessKey };
+  globalThis.HarmonyArrange = { arrange, guessKey: notes => guessKey(structuralNotes(notes)), plan, voicing };
 })();

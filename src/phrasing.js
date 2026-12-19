@@ -3,10 +3,11 @@
 (() => {
   const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
   const smooth=z=>(z=clamp(z,0,1),z*z*(3-2*z));
-  function retune(input,rate,{notes,frames,correction}) {
+  function retune(input,rate,{notes,guide,frames,correction}) {
     const step=rate/100, shift=new Float32Array(frames.length+2);
 
-    for(const note of notes) {
+    // Correct toward the same note centres Bloom used to choose intervals.
+    for(const note of guide||notes) {
       const duration=note.end-note.start;
       if(duration<.15)continue;
       const from=Math.ceil((note.start+.035)*100);
@@ -38,12 +39,21 @@
       const voiced=frames[i]?.midi!=null;
       offset+=step*(2**(cents/1200)-1);
       offset*=voiced?.991:.875;
-      motion[i+1]=rate*.009*Math.tanh(offset/(rate*.009));
+      // Taper the 9 ms offset budget at the frame rate, including for
+      // cached re-renders without audio. Over 2.4 s the taper alone adds
+      // at most 0.009 * 1.5 / 2.4 to the read speed (under 10 cents).
+      const remaining=(frames.length-i-2)/100;
+      const cap=rate*.009*smooth(remaining/2.4);
+      motion[i+1]=cap ? cap*Math.tanh(offset/cap) : 0;
     }
-    // Actual rate of the read head, including the catch-up between notes.
-    // Preserve the original tuning control and expose no change to the lead.
-    if(correction)for(let i=1;i<frames.length;i++)
-      correction[i]=12*Math.log2(1+(motion[i+1]-motion[i-1])/(2*step));
+    // The retuned lead reads a nearby instant at a different speed. Match
+    // both effects on stable vowels, skipping F0 gaps and large jumps.
+    if(correction)for(let i=1;i<frames.length;i++) {
+      const u=motion[i]/step;
+      const a=frames[i].midi,b=frames[i+Math.sign(u)]?.midi;
+      const warp=a!=null && b!=null && Math.abs(a-b)<.75 ? Math.abs(u)*(b-a) : 0;
+      correction[i]=12*Math.log2(1+(motion[i+1]-motion[i-1])/(2*step))+warp;
+    }
     if(!input)return null;
     const result=new Float32Array(input.length);
     // Interpolate a differentiable time map and sample the original waveform
@@ -52,7 +62,7 @@
     for(let k=0;k<input.length;k++){
       const t=k/step,i=Math.floor(t);
       const delta=cubic(motion[i-1]||0,motion[i],motion[i+1],motion[i+2]??motion[i+1],t-i);
-      const p=k+delta*smooth((input.length-k-1)/(rate*.145));
+      const p=k+delta;
       const j=Math.floor(p);
       result[k]=j<1||j+2>=input.length?input[k]:cubic(input[j-1],input[j],input[j+1],input[j+2],p-j);
     }

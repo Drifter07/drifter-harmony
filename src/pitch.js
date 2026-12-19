@@ -45,13 +45,37 @@
     const width = Math.round(0.026 * rate);
     const lo = Math.max(2, Math.floor(rate / HIGH_HZ));
     const hi = Math.ceil(rate / LOW_HZ);
+    // Adjacent lag windows share their left or right edge. Accumulate
+    // four correlations per pass, preserving the sample order in each sum.
     for (let lag = lo - 1; lag <= hi + 1; lag++) {
       const start = center - ((width + lag) >> 1);
       const end = start + width;
       let dot = 0;
-      for (let j = start; j < end; j++) dot += signal[j] * signal[j + lag];
+      if ((width + lag) % 2 === 0 && lag + 3 <= hi + 1) {
+        let b = 0, c = 0, d = 0;
+        let x = signal[start - 1], y = signal[start + lag], z = signal[start + lag + 1];
+        for (let j = start; j < end; j++) {
+          const u = signal[j], v = signal[j + lag + 2];
+          dot += u * y;
+          b += u * z;
+          c += x * z;
+          d += x * v;
+          x = u; y = z; z = v;
+        }
+        corr[lag++] = dot;
+        corr[lag++] = b;
+        corr[lag++] = c;
+        corr[lag] = d;
+      } else {
+        for (let j = start; j < end; j++) dot += signal[j] * signal[j + lag];
+        corr[lag] = dot;
+      }
+    }
+    for (let lag = lo - 1; lag <= hi + 1; lag++) {
+      const start = center - ((width + lag) >> 1);
+      const end = start + width;
       const energy = power[end] - power[start] + (power[end + lag] - power[start + lag]);
-      corr[lag] = 2 * dot / (energy + 1e-16);
+      corr[lag] = 2 * corr[lag] / (energy + 1e-16);
     }
 
     const found = [];
@@ -68,9 +92,11 @@
       const confidence = Math.min(1, b / Math.cos(omega * d));
       if (confidence < 0.48) continue;
       best = Math.max(best, confidence);
-      found.push({ period, confidence });
+      // A pure sine gives omega * period = 2π. Higher partials sharpen the peak.
+      found.push({ period, confidence, narrow: omega * period < 9 });
     }
     const candidates = [];
+    let first;
     for (const peak of found) {
       if (peak.confidence < best - 0.17) continue;
       // Short periods can be poorly resolved at this sample rate. Refine
@@ -84,8 +110,18 @@
       }
       const midi = 69 + 12 * Math.log2(rate / (440 * lag));
       const confidence = peak.confidence;
-      const preference = 0.04 * Math.log2(peak.period / (candidates[0]?.period || peak.period));
-      candidates.push({ midi, confidence, period: peak.period, score: confidence - 0.6 - preference });
+      first ??= peak;
+      const ratio = peak.period / first.period;
+      // A near sinusoid can be H2. Only discount the octave penalty when
+      // alternate cycles differ and the doubled period repeats reliably.
+      const octave = Math.abs(ratio - 2) < 0.03 && first.narrow && first.period >= 9 &&
+        confidence > 0.97 && confidence - first.confidence > 0.01;
+      // Conversely, a clear first repeat should win even during a short
+      // real octave leap. Keep a smaller margin for poorly resolved peaks.
+      const margin = first.narrow || first.period < 12 ? 0.007 : 0.03;
+      const clear = first.confidence > 0.96 && confidence - first.confidence < margin;
+      const preference = octave ? 0.008 : (clear ? 0.08 : 0.04) * Math.log2(ratio);
+      candidates.push({ midi, confidence, score: confidence - 0.6 - preference });
     }
     return candidates;
   }
@@ -95,18 +131,21 @@
   function track(data, frames, hop) {
     const { rate, pad } = data;
     const levels = frames.map(f => f.rms).sort((a, b) => a - b);
-    const gate = Math.max(1e-5, levels[Math.floor(0.98 * levels.length)] * 0.004);
+    const reference = Math.max(1e-5, levels[Math.floor(0.98 * levels.length)]);
+    const gate = Math.max(1e-5, reference * 0.004);
     const corr = new Float64Array(Math.ceil(rate / LOW_HZ) + 2);
     let previous = [{ midi: null, total: 0 }];
     for (let i = 0; i < frames.length; i++) {
       const curr = frames[i].rms >= gate ? peaks(data, pad + Math.round(i * hop * rate), corr) : [];
-      curr.push({ midi: null, confidence: 0, score: 0 });
+      // Quiet breaths need a better periodic match than foreground vowels.
+      const quiet = Math.max(0, 1 - frames[i].rms / (reference * 0.08));
+      curr.push({ midi: null, confidence: 0, score: 0.16 * quiet });
       for (const p of curr) {
         p.total = -Infinity;
         for (const q of previous) {
           const cost = p.midi == null || q.midi == null
             ? (p.midi === q.midi ? 0 : 0.1)
-            : Math.min(0.29, Math.abs(p.midi - q.midi) * 0.037);
+            : Math.min(0.32, Math.abs(p.midi - q.midi) * 0.05);
           const total = q.total + p.score - cost;
           if (total > p.total) {
             p.total = total;
@@ -124,11 +163,65 @@
     }
   }
 
+  // A short register excursion with close neighbours can be a harmonic
+  // swap. At 10 ms per frame, check 50–600 ms excursions, allowing a
+  // consonant gap of 80 ms. The surrounding 350 ms on each side must
+  // support the same register before we look for a competing period.
+  function repairPeriods(frames, data) {
+    const corr = new Float64Array(Math.ceil(data.rate / LOW_HZ) + 2);
+    for (let i = 1; i < frames.length; i++) {
+      const m = frames[i].midi;
+      if (m == null) continue;
+      let a = i - 1;
+      while (a >= 0 && frames[a].midi == null && i - a <= 8) a--;
+      if (a < 0 || frames[a].midi == null) continue;
+      const step = frames[a].midi - m;
+      // A second source can make several cycles look like one. For
+      // higher ratios require a very brief, nearly exact harmonic match.
+      const ratio = step > 17 ? Math.round(2 ** (step / 12)) : 2;
+      const delta = Math.sign(step) * 12 * Math.log2(ratio);
+      if (ratio > 5 || Math.abs(step - delta) > (ratio > 2 ? .8 : 3.5)) continue;
+      let b = i + 1;
+      while (b < frames.length && b - i < 60 && frames[b].midi != null && Math.abs(frames[b].midi - m) < 4) b++;
+      if (ratio > 2 && b - i > 13) continue;
+      let right = b;
+      while (right < frames.length && frames[right].midi == null && right - b < 8) right++;
+      if (b - i < 5 || frames[right]?.midi == null || Math.abs(frames[right].midi - m - delta) > (ratio > 2 ? .8 : 3.5)) continue;
+      let nearby = 0, support = 0;
+      for (let j = Math.max(0, i - 35); j < Math.min(frames.length, b + 35); j++) {
+        if ((j >= i && j < b) || frames[j].midi == null) continue;
+        nearby++;
+        if (Math.abs(frames[j].midi - m - delta) < 5) support++;
+      }
+      if (support < Math.max(12, nearby * 0.65)) continue;
+      // A doubled period also fits real high notes. Require the longer
+      // period to improve the fit, or a weak match when moving upward.
+      let votes = 0;
+      for (let k = i + 1; k < b - 1; k++) {
+        const f = frames[k];
+        const options = peaks(data, data.pad + Math.round(f.t * data.rate), corr);
+        const alt = options.find(p => Math.abs(p.midi - f.midi - delta) < 0.4);
+        if (alt && (ratio > 2 ? alt.confidence > .74 : delta > 0
+          ? f.confidence < 0.96 && alt.confidence > f.confidence - 0.10
+          : alt.confidence > 0.96 && alt.confidence > f.confidence + 0.015)) votes++;
+      }
+      if (votes >= Math.max(2, (b - i - 2) * (ratio > 2 ? .35 : delta > 0 ? .22 : .16))) {
+        for (let k = i; k < b; k++) frames[k].midi += delta;
+      }
+      i = b - 1;
+    }
+  }
+
   // Reject isolated, weak pitches far outside the nearby singer's register.
   // This helps in pauses with a resonant room or a faint backing part. Keep
   // quiet notes that are strongly periodic or reach the foreground themselves.
   function removeBackground(frames, hop) {
     const radius = Math.round(1.5 / hop);
+    // The recording-wide reference catches noise far from the last note.
+    // A periodic or locally supported quiet phrase is still protected.
+    const foreground = frames.filter(f => f.midi != null && f.confidence > 0.9)
+      .map(f => f.rms).sort((a, b) => a - b);
+    const weak = (foreground[Math.floor(foreground.length * 0.8)] || 0) * 0.02;
     const keep = frames.map((f, i) => {
       if (f.midi == null || f.confidence > 0.96) return true;
       let loud = 0;
@@ -138,7 +231,7 @@
         if (Math.abs(f.midi - g.midi) < 10.5) return true;
         loud++;
       }
-      return loud < 8;
+      return loud < 8 && f.rms >= weak;
     });
     frames.forEach((f, i) => {
       if (!keep[i]) {
@@ -214,6 +307,29 @@
     return 4.7;
   }
 
+  // Detect two smooth half cycles returning to the same pitch. Use
+  // their midpoint for note decisions only, never in the measured F0.
+  function centerVibrato(run, hop, pitches, weights) {
+    let a = 0, b = 0;
+    for (let i = 1; i + 1 < run.length; i++) {
+      const d = run[i].midi - run[i - 1].midi;
+      if (Math.abs(d) > 45 * hop || run[i].t - run[i - 1].t > hop * 1.5 || run[i].confidence < 0.8) {
+        a = b = i;
+        continue;
+      }
+      if (d * (run[i + 1].midi - run[i].midi) > 0) continue;
+      const swing = Math.abs(run[i].midi - run[b].midi);
+      if (Math.abs(run[i].midi - run[a].midi) < 0.25 &&
+          Math.min(b - a, i - b) * hop >= 0.065 && Math.max(b - a, i - b) * hop <= 0.145 &&
+          swing > 0.75 && swing < 2.3) {
+        const center = (run[i].midi + run[a].midi + 2 * run[b].midi) / 4;
+        pitches.fill(center, a, i + 1);
+        for (let j = a; j <= i; j++) weights[j] = Math.max(weights[j], 0.55);
+      }
+      a = b; b = i;
+    }
+  }
+
   // Fit stable notes to each phrase. For every target pitch, compare continuing
   // the current note against starting a new one MIN frames ago. Each new note
   // costs extra, so vibrato stays in the frame data without fragmenting notes.
@@ -228,9 +344,10 @@
     const paths = Array(size).fill(null);
     const optimum = [{ cost: 0, end: 0 }];
     const weights = evidence(run, hop);
+    centerVibrato(run, hop, pitches, weights);
     // A capped absolute error favors the singer's median instead of pulling
     // the note toward an initial overshoot.
-    const error = (i, target) => Math.min(Math.abs(run[i].midi - target), 1.6) * weights[i] * hop / 0.01;
+    const error = (i, target) => Math.min(Math.abs(pitches[i] - target), 1.6) * weights[i] * hop / 0.01;
     for (let i = 0; i < run.length; i++) {
       const start = i + 1 - MIN;
       const penalty = optimum[start] ? boundaryCost(run, start, hop) : Infinity;
@@ -308,6 +425,7 @@
       frames.push({ t: i * hop, midi: null, confidence: 0, rms });
     }
     track(data, frames, hop);
+    repairPeriods(frames, data);
     removeBackground(frames, hop);
     return { frames, notes: segmentFrames(frames, hop, duration), hop };
   }
