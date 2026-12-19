@@ -97,3 +97,27 @@ test('a shorter competing period needs support from both sides of a vowel', () =
   const jump=sing(1,t=>[t>=.4 && t<.5 ? 37 : 65]);
   assert.deepEqual(jump.notes.map(n=>n.midi),[65,37,65]);
 });
+
+test('a real octave descent retains its quiet fundamental even when H2 dominates', () => {
+  const partials = [.15, 1, .09, .2];
+  for (const pitch of [47, 60, 68]) {
+    const { notes } = sing(2.5, t => t >= .7 && t < 1.2
+      ? [pitch, .2, .01, partials] : [pitch + 12]);
+    assert.deepEqual(notes.map(n => n.midi), [pitch + 12, pitch, pitch + 12]);
+  }
+});
+
+test('an isolated quiet vowel keeps its harmonics while a pure whistle drops out', () => {
+  for (const pitch of [42, 76]) {
+    for (const pickup of [true, false]) {
+      const { notes } = sing(2.5, t => {
+        const time = pickup ? t : 2.5 - t;
+        return time < .35 ? [pitch, .006, 0, [1, .4, .2, .1]]
+          : time < .86 ? [60, 0] : [60];
+      });
+      assert.deepEqual(notes.map(n => n.midi), pickup ? [pitch, 60] : [60, pitch]);
+    }
+  }
+  const whistle = sing(2.5, t => t < .35 ? [85, .006, 0, [1]] : t < .86 ? [60, 0] : [60]);
+  assert.deepEqual(whistle.notes.map(n => n.midi), [60]);
+});

@@ -93,7 +93,12 @@
     // wrong. Prefer a different harmony when it would rub against a triad.
     const rub = bloom && tone < 0 && duration(n) >= .18 &&
       chord.tones.some(t => [1, 6, 11].includes(pc(n.midi - t)));
-    return weight(n) * (chord.bias + tension + (rub ? 2.8 : 0));
+    // The Bloom ranges omit seconds and sevenths. For a sustained 9th
+    // over a major triad this may exclude BOTH the root and the third.
+    // Price that before choosing a long chord, not after voicing it.
+    const identityMissing=bloom && duration(n)>=.25 && chord.tones.slice(0,2)
+      .every(p=>[1,2,6,10,11].includes(pc(n.midi-p)));
+    return weight(n) * (chord.bias + tension + (rub ? 2.8 : 0) + (identityMissing ? 4.6 : 0));
   }
 
   function change(a, b) {
@@ -169,7 +174,9 @@
       const mids = candidates([-3,-4,-5,-7,-8,-9]);
       const highs = candidates([3,4,5,7,8,9]);
       const tone = m => chord.tones.includes(pc(m));
-      const outside = m => tone(m) ? 0 : scale.includes(pc(m)) ? 1.8 : 5;
+      // Doubling a chromatic pickup an octave down can turn a passing
+      // inflection into a new bass harmony. Keep borrowed chord tones free.
+      const outside = m => tone(m) ? 0 : scale.includes(pc(m)) ? 1.8 : 7;
       const clash = (a,b) => [1,6,11].includes(pc(a-b));
       const rows = [];
       for (const l of lows) for (const m of mids) {
@@ -183,7 +190,8 @@
           const spread = .11*Math.abs(p-l-10) + .21*Math.abs(p-m-4) + .17*Math.abs(h-p-4);
           const range = .18*(Math.max(0,40-l) + Math.max(0,h-80));
           const bass = pc(l)===chord.base ? 0 : .8;
-          const cost = spread + range + bass + missing + outside(l) + outside(m) + outside(h)
+          const absent = chord.tones.slice(0,2).every(t=>t!==pc(p) && !heard.includes(t));
+          const cost = (absent ? 2.8 : 0) + spread + range + bass + missing + outside(l) + outside(m) + outside(h)
             + (3-new Set(heard).size)*.32;
           rows.push({pitches,cost:cost*Math.min(1.5,Math.max(.28,2.5*duration(n)))});
         }
@@ -223,6 +231,12 @@
             if (move) score += bloom
               ? .34 + move * .12 + .52 * Math.max(0,move-5)
               : .19 + move * .13 + .34 * Math.max(0, move - 4);
+          }
+          if (bloom) {
+            const moving=b.pitches.filter((m,j)=>m!==a.pitches[j]).length;
+            const parallel=b.pitches.every((m,j)=>Math.sign(m-a.pitches[j])===Math.sign(n.midi-notes[i-1].midi));
+            if(moving===3)score+=parallel?.72:.35;
+            if(moving && duration(n)<.19)score+=.22*moving;
           }
           if (score < cost) { cost = score; b.prev = a; }
         }

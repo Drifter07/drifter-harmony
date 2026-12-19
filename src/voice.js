@@ -245,35 +245,24 @@
       const goal=target(notes,n,t,ref,guide?index:null);
       const d=actual-ref.pitch;
       if(guide){
-        // Estimate local tuning without erasing the singer's fast motion.
-        // A held backing note need not dip whenever the lead changes pitch.
-        let w=0,v=0;
-        for(let z=-8;z<=8;z++){
-          const f=frames[start+j+z];
-          if(f?.midi==null || f.t<lead[k].start || f.t>lead[k].end)continue;
-          const e=f.midi-lead[k].midi;
-          if(Math.abs(e)>.82)continue;
-          const c=(9-Math.abs(z))*f.confidence;
-          v+=c*e;w+=c;
-        }
-        const base=w?v/w:0;
-        const span=goal-ref.pitch;
-        const together=ease(1-Math.abs(span-12*Math.round(span/12)));
-        const voice=notes[n],len=voice.end-voice.start;
-        const elapsed=t-voice.start,remaining=voice.end-t;
-        const first=notes[0].start,final=notes.at(-1).end;
-        const attack=ease(1-(t-first)/(.080+.009*index));
-        const release=ease(1-(final-t)/(.096+.012*index));
-        const long=ease((len-.28)/.55)*ease((elapsed-.11)/.36)*ease(remaining/.11);
+        // Follow a singer's local tuning and vibrato. A glide on one word
+        // must not detune the entire choir on a stationary harmony.
+        const f=frames[start+j];
+        const rel=ease(((f?.confidence??0)-.58)/.30);
         const adjust=data.analysis.correction?.[start+j]||0;
-        // Preserve measured vibrato. Limit large departures during scoops
-        // so a held part doesn't copy the entire lead's change of register.
-        const limit=linked ? 1.35 : .92+.16*together;
-        const voiced=base+limit*Math.tanh((d-base)/limit);
-        const flex=(.006+long*.021)*(1-.68*together);
-        const phrase=t*(28.7+index*.95)+2.5*index+1.17*Math.sin(t*2.81+index);
-        const edge=-.19*attack-(.08+.027*index)*release;
-        pitches[j]=goal+voiced+adjust+edge+flex*Math.sin(phrase)+.011*Math.sin(3.13*t+index*1.7);
+        const span=goal-ref.pitch;
+        const octave=Math.abs(span-12*Math.round(span/12))<.1;
+        const voice=notes[n];
+        const held=voice.start<lead[k].start-.035 || voice.end>lead[k].end+.035;
+        const knee=octave?.46:held?.31:.39;
+        const extra=linked?.38:octave?.105:held?.09:.10;
+        const amount=Math.abs(d);
+        const bounded=amount<=knee ? amount : knee+extra*Math.tanh((amount-knee)/extra);
+        // If the slide runs far outside the held pitch, relax towards
+        // the centre instead of pinning five voices against a hard clamp.
+        const returnToCenter=1-(linked?.36:.64)*ease((amount-.68)/1.05);
+        const movement=rel*returnToCenter*Math.sign(d)*bounded;
+        pitches[j]=goal+movement+adjust;
         continue;
       }
       const bend=singer.bend*singer.scoop*Math.tanh(d/singer.scoop);
@@ -577,5 +566,63 @@
     }
     return out;
   }
-  globalThis.HarmonyVoice = {render,sustain};
+  // Make a new pulse grid on the same timeline. Do not pay a pitch
+  // correction back by speeding up the second half of a vowel.
+  function shiftLead(input, rate, analysis, shift, reference=input) {
+    if (!shift.some(v=>Math.abs(v)>.001)) return input.slice();
+    const {runs,hop}=prepare(reference,rate,analysis);
+    const output=input.slice();
+    for(const {marks,start,end} of runs){
+      if(marks.length<5)continue;
+      const scale=pos=>2**(sample(shift,pos/hop)/1200);
+      const grid=[{pos:marks[0].pos,src:marks[0]}];
+      // Close on an original epoch, preventing cancellation when returning
+      // to the unprocessed release. Distribute a fractional cycle over the
+      // already corrected vowels, with no reversal of correction direction.
+      let advance=0, mass=0;
+      const delta=marks.slice(1).map((b,i)=>{
+        const d=scale((marks[i].pos+b.pos)*.5)-1;
+        advance+=d;
+        mass+=Math.abs(d);
+        return d;
+      });
+      if(mass<.55)continue;
+      const bias=(Math.round(advance)-advance)/mass;
+      if(Math.abs(bias)>.32)continue;
+      let phase=0, next=1;
+      for(let j=1;j<marks.length;j++){
+        const a=marks[j-1], b=marks[j];
+        const inc=1+delta[j-1]+Math.abs(delta[j-1])*bias;
+        while(next<=phase+inc+1e-8){
+          const f=clamp((next++-phase)/inc,0,1);
+          grid.push({pos:mix(a.pos,b.pos,f),src:f<.5?a:b});
+        }
+        phase+=inc;
+      }
+      if(grid.length<4)continue;
+      // Adjacent Hann half-windows sum to one. Mix each interval once,
+      // avoiding a full-length weight buffer and a normalization pass.
+      // Both endpoint marks coincide with the original signal.
+      for(let j=1;j<grid.length;j++){
+        const a=grid[j-1], b=grid[j];
+        const da=a.src.pos-a.pos, db=b.src.pos-b.pos;
+        if(Math.abs(da)+Math.abs(db)<1e-6)continue;
+        const first=Math.ceil(a.pos), omega=Math.PI/(b.pos-a.pos);
+        const step=2*Math.cos(omega);
+        let prev=Math.cos((first-1-a.pos)*omega), now=Math.cos((first-a.pos)*omega);
+        for(let i=first;i<b.pos;i++){
+          const u=i+da, v=i+db;
+          const x=u<start+2 || u>=end-3 ? input[i] : cubic(input,u);
+          const y=v<start+2 || v>=end-3 ? input[i] : cubic(input,v);
+          const edge=ease(Math.min(i-start,end-1-i)/(.012*rate));
+          output[i]=mix(input[i],mix(x,y,.5-.5*now),edge);
+          const next=step*now-prev;
+          prev=now;
+          now=next;
+        }
+      }
+    }
+    return output;
+  }
+  globalThis.HarmonyVoice = {render,sustain,shiftLead};
 })();

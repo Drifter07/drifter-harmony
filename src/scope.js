@@ -35,7 +35,7 @@ trace.style.zIndex='2';
 let inspecting,observer;
 function refreshPitchLabels(unavailable=inspecting&&!observer&&!readings.has(inspecting)){
   const tag=$('pitchSource');
-  const name=inspecting?names[player.mix.solo]:'F0';
+  const name=inspecting?names[player.mix.solo]:tr('Input','输入');
   tag.textContent=unavailable?tr('N/A','未测得'):name;
   tag.title=inspecting?tr('Measured pitch of the dry part at normal speed. Gaps indicate breath or uncertain pitch.','该声部原速干声的实测音高，气声及不明确处留空'):
     tr('Fundamental frequency of the original lead','主唱原声基频');
@@ -43,7 +43,7 @@ function refreshPitchLabels(unavailable=inspecting&&!observer&&!readings.has(ins
 }
 function inspectPart(){
   const i=player.mix.raw?-1:player.mix.solo;
-  const track=i>0?project.tracks[i]:null;
+  const track=i>=0?activeAudio(i):null;
   if(inspecting===track)return;
   observer?.terminate();observer=null;
   trace.remove();
@@ -82,13 +82,14 @@ function drawSolo(){
   for(let j=0;j<curve.length;j++){
     const m=curve[j];
     if(!Number.isFinite(m)){prev=NaN;continue;}
-    const x=j*scale/100,y=pitchY(low,high,m)*h/100+Math.min(13,h*.16);
+    const x=j*scale/100,y=i===0 ? h*(1-clamp((m-low+3)/(high-low+6),.05,.95)) :
+      pitchY(low,high,m)*h/100+Math.min(13,h*.16);
     if(!Number.isFinite(prev)||Math.abs(m-prev)>4)ctx.moveTo(x,y);else ctx.lineTo(x,y);
     prev=m;
   }
   ctx.lineJoin='round';
   ctx.lineWidth=3.6;ctx.strokeStyle='#070e18';ctx.stroke();
-  ctx.lineWidth=1.65;ctx.strokeStyle=colors[i];ctx.stroke();
+  ctx.lineWidth=1.65;ctx.strokeStyle=i?colors[i]:'#ffffff';ctx.stroke();
   lane.append(trace);
 }
 function writeLabel(id,value){

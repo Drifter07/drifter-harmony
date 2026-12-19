@@ -91,6 +91,25 @@ test('the contextual note centre also determines the direction of gentle tuning'
   assert.ok(midi(lead,.25)<60.45);
 });
 
+test('pitch-synchronous tuning follows its correction and leaves unshifted edges intact',()=>{
+  for(const note of [48,60,72]){
+    const {samples,analysis}=take(()=>note+.3,3,150);
+    analysis.notes=analysis.guide=[
+      {start:0,end:1.495,midi:note}, {start:1.505,end:3,midi:note}
+    ];
+    const tuned=HarmonyPhrasing.retune(samples,rate,analysis);
+    for(const t of [.5,1,2,2.5]){
+      const shift=analysis.correction[Math.round(t*100)];
+      assert.ok(shift<-.15);
+      assert.ok(Math.abs(midi(tuned,t)-(note+.3+shift))<.02);
+    }
+    for(const [a,b] of [[0,.02],[1.495,1.505],[2.92,3]]){
+      const start=Math.round(a*rate);
+      assert.ok(tuned.subarray(start,Math.round(b*rate)).every((x,i)=>x===samples[start+i]));
+    }
+  }
+});
+
 test('a continuous voiced run cannot pull Bloom into the previous word or a scored rest',()=>{
   const {samples,analysis}=take(()=>60,1);
   analysis.notes=analysis.guide=[

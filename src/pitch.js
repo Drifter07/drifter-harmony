@@ -212,6 +212,111 @@
     }
   }
 
+  // Probe one partial against local RMS in a six-cycle Hann window.
+  // Only ambiguous octave or background candidates need this extra work.
+  function partialAmplitude(data, f, multiple) {
+    const hz = 440 * 2 ** ((f.midi - 69) / 12) * multiple;
+    if (hz >= data.rate / 2) return 0;
+    const phase = 2 * Math.PI * hz / data.rate;
+    const radius = Math.round(3 * data.rate / hz * Math.max(1, multiple));
+    const pos = data.pad + Math.round(f.t * data.rate);
+    let re = 0, im = 0;
+    for (let k = -radius; k <= radius; k++) {
+      const y = (data.signal[pos + k] || 0) * (1 + Math.cos(Math.PI * k / radius));
+      re += y * Math.cos(phase * k);
+      im += y * Math.sin(phase * k);
+    }
+    return Math.hypot(re, im) / (radius * Math.max(1e-8, f.rms));
+  }
+
+  // Revisit octave islands only when the shorter periodicity also fits
+  // and the surrounding line provides a register anchor.
+  function checkOctaves(frames,data) {
+    const corr=new Float64Array(Math.ceil(data.rate/LOW_HZ)+2);
+    for(let i=0;i<frames.length;){
+      if(frames[i].midi==null){i++;continue;}
+      const first=frames[i].midi;
+      let end=i+1;
+      while(end<frames.length && frames[end].midi!=null &&
+            Math.abs(frames[end].midi-first)<4.5)end++;
+      const count=end-i;
+      if(count<5 || count>115){i=end;continue;}
+      const flank=(start,step)=>{
+        const values=[];
+        for(let j=0;j<34;j++){
+          const f=frames[start+step*j];
+          if(!f)break;
+          if(f.midi==null){if(j>=11&&!values.length)break;continue;}
+          if(f.confidence>=.8)values.push(f.midi);
+        }
+        return values.length<8 ? null : values.sort((x,y)=>x-y)[values.length>>1];
+      };
+      const L=flank(i-1,-1), R=flank(end,1);
+      const middle=frames[i+(count>>1)].midi;
+      const sides=[L,R].filter(x=>x!=null);
+      const up=sides.length && sides.every(x=>Math.abs(x-middle-12)<4.2);
+      const down=sides.length===2 && sides.every(x=>Math.abs(x-middle+12)<2.5);
+      const continuous=i>0 && frames[i-1].midi!=null &&
+        Math.abs(frames[i-1].midi-first-12)<.85;
+      if((up && (sides.length===2 || (continuous && count<=40))) || down){
+        const delta=up?12:-12, picks=[];
+        let votes=0;
+        for(let j=i;j<end;j++){
+          const f=frames[j], candidates=peaks(data,data.pad+Math.round(f.t*data.rate),corr);
+          const alt=candidates.find(p=>Math.abs(p.midi-f.midi-delta)<.38);
+          picks.push(alt);
+          if(!alt)continue;
+          // A strong second harmonic alone cannot disprove a real lower note.
+          if(up && alt.confidence>.78 && alt.confidence>f.confidence-.13 && partialAmplitude(data,f,1)<.07)votes++;
+          if(down && alt.confidence>.982 && alt.confidence-f.confidence>.0018 && partialAmplitude(data,f,.5)>.025)votes++;
+        }
+        if(votes>=count*(sides.length===2?.65:.8)){
+          for(let j=i;j<end;j++){
+            const f=frames[j], alt=picks[j-i];
+            f.midi=alt?.midi??f.midi+delta;
+            f.confidence=Math.min(f.confidence,alt?.confidence??.65);
+          }
+        }
+      }
+      i=end;
+    }
+  }
+
+  // A weak, isolated, stationary line well outside the local tessitura
+  // may be electrical leakage. Do not discard quiet nearby melody notes.
+  function rejectDistantTone(frames,data){
+    const strong=frames.filter(f=>f.midi!=null && f.confidence>.86);
+    if(!strong.length)return;
+    const sorted=strong.map(f=>f.rms).sort((a,b)=>a-b);
+    const ref=sorted[Math.floor(.85*sorted.length)];
+    const mids=strong.filter(f=>f.rms>ref*.24).map(f=>f.midi).sort((a,b)=>a-b);
+    if(mids.length<25)return;
+    const center=mids[mids.length>>1];
+    for(let i=0;i<frames.length;){
+      if(frames[i].midi==null){i++;continue;}
+      let end=i, low=Infinity, high=-Infinity, peak=0;
+      while(end<frames.length && frames[end].midi!=null){
+        const f=frames[end++];
+        low=Math.min(low,f.midi);high=Math.max(high,f.midi);
+        peak=Math.max(peak,f.rms);
+      }
+      if(end-i>=10 && high-low<.35 && Math.abs(center-(high+low)/2)>15 && peak<ref*.06 &&
+        !frames.slice(Math.max(0,i-28),i).some(f=>f.midi!=null) &&
+        !frames.slice(end,end+28).some(f=>f.midi!=null)){
+        // Quiet, steady pickups can still have clear vocal harmonics.
+        let support=0;
+        for(let q=1;q<=3;q++){
+          const f=frames[i+Math.floor((end-i)*q/4)];
+          if(partialAmplitude(data,f,2)>=.12 || partialAmplitude(data,f,3)>=.12)support++;
+        }
+        if(support<2){
+          for(let k=i;k<end;k++){frames[k].midi=null;frames[k].confidence=0;}
+        }
+      }
+      i=end;
+    }
+  }
+
   // Reject isolated, weak pitches far outside the nearby singer's register.
   // This helps in pauses with a resonant room or a faint backing part. Keep
   // quiet notes that are strongly periodic or reach the foreground themselves.
@@ -426,9 +531,29 @@
     }
     track(data, frames, hop);
     repairPeriods(frames, data);
+    checkOctaves(frames,data);
     removeBackground(frames, hop);
+    rejectDistantTone(frames,data);
     return { frames, notes: segmentFrames(frames, hop, duration), hop };
   }
 
-  globalThis.HarmonyPitch = { analyze, segmentFrames };
+  // A playback suggestion, not a classifier of the recording or singer.
+  // A continuous background together with a weak pitch path makes the
+  // automatic voicing unsafe as a first mix. Never change saved mixes.
+  function caution(frames){
+    const levels=frames.map(f=>f.rms).sort((a,b)=>a-b);
+    const q=p=>levels[Math.floor(levels.length*p)]||1e-9;
+    const pitches=frames.filter(f=>f.midi!=null);
+    if(pitches.length<16)return true;
+    const below=pitches.filter(f=>f.confidence<.90).length/pitches.length;
+    let jumps=0;
+    for(let j=1;j<pitches.length;j++){
+      const a=pitches[j-1],b=pitches[j];
+      if(b.t-a.t<.15 && Math.abs(b.midi-a.midi)>8)jumps++;
+    }
+    return below>.54 || (q(.08)/q(.95)>.062 &&
+      (below>.28 || jumps>Math.max(2,frames.length*.005)));
+  }
+
+  globalThis.HarmonyPitch = { analyze, segmentFrames, caution };
 })();
