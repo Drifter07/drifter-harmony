@@ -1,12 +1,13 @@
-// Gentle intonation by continuously varying read speed on stable vowels.
-// No oscillator bank, pitch grid quantisation or re-triggering at note edges.
+// Pitch-synchronous correction on voiced regions only. The clock stays fixed.
 (() => {
   const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
   const smooth=z=>(z=clamp(z,0,1),z*z*(3-2*z));
-  function retune(input,rate,{notes,frames,correction}) {
-    const step=rate/100, shift=new Float32Array(frames.length+2);
+  function retune(input,rate,analysis,reference=input) {
+    const {notes,guide,frames,correction}=analysis;
+    const shift=new Float32Array(frames.length);
 
-    for(const note of notes) {
+    // Correct toward the same note centres Bloom used to choose intervals.
+    for(const note of guide||notes) {
       const duration=note.end-note.start;
       if(duration<.15)continue;
       const from=Math.ceil((note.start+.035)*100);
@@ -30,33 +31,39 @@
         shift[i]=cents*stable*smooth((i-from+1)/4)*smooth((to-i)/4);
       }
     }
-    const motion=new Float64Array(shift.length);
-    let offset=0, cents=0;
-    for(let i=0;i<shift.length-1;i++){
-      cents+=.52*(shift[i]-cents);
-      // Catch up between notes. Keep the offset small on long unbroken vowels.
-      const voiced=frames[i]?.midi!=null;
-      offset+=step*(2**(cents/1200)-1);
-      offset*=voiced?.991:.875;
-      motion[i+1]=rate*.009*Math.tanh(offset/(rate*.009));
+    // No realignment of the backing tracks on the unvoiced parts.
+    // Leave the clipped release and the first instant of a word uncorrected.
+    for(let i=0;i<frames.length;i++){
+      const f=frames[i],left=frames[i-1],right=frames[i+1];
+      const voiced=f.midi!=null && left?.midi!=null && right?.midi!=null;
+      const certainty=smooth(((f.confidence??1)-.68)/.20);
+      const tail=smooth(((frames.length-i)/100-.14)/.16);
+      shift[i]=voiced ? shift[i]*certainty*tail : 0;
     }
-    // Actual rate of the read head, including the catch-up between notes.
-    // Preserve the original tuning control and expose no change to the lead.
-    if(correction)for(let i=1;i<frames.length;i++)
-      correction[i]=12*Math.log2(1+(motion[i+1]-motion[i-1])/(2*step));
-    if(!input)return null;
-    const result=new Float32Array(input.length);
-    // Interpolate a differentiable time map and sample the original waveform
-    // at fractional positions. Keep the endpoints and the sample count fixed.
-    const cubic=(a,b,c,d,u)=>b+.5*u*(c-a+u*(2*a-5*b+4*c-d+u*(3*(b-c)+d-a)));
-    for(let k=0;k<input.length;k++){
-      const t=k/step,i=Math.floor(t);
-      const delta=cubic(motion[i-1]||0,motion[i],motion[i+1],motion[i+2]??motion[i+1],t-i);
-      const p=k+delta*smooth((input.length-k-1)/(rate*.145));
-      const j=Math.floor(p);
-      result[k]=j<1||j+2>=input.length?input[k]:cubic(input[j-1],input[j],input[j+1],input[j+2],p-j);
+    // Use exactly the same decision on a cached re-render without audio.
+    // Make negligible corrections a no-op when a whole-cycle adjustment
+    // would change their size too much.
+    let first=0;
+    for(let end=0;end<=frames.length;end++){
+      if(frames[end]?.midi!=null)continue;
+      let phase=0, mass=0;
+      for(let i=first;i<end;i++){
+        const cycles=4.4*2**((frames[i].midi-69)/12);
+        const d=cycles*(2**(shift[i]/1200)-1);
+        phase+=d;
+        mass+=Math.abs(d);
+      }
+      const bias=mass?(Math.round(phase)-phase)/mass:0;
+      for(let i=first;i<end;i++){
+        const d=2**(shift[i]/1200)-1;
+        shift[i]=mass<.55 || Math.abs(bias)>.32 ? 0 :
+          1200*Math.log2(1+d+Math.abs(d)*bias);
+      }
+      first=end+1;
     }
-    return result;
+    // The score is expressed in semitones, while shift is stored in cents.
+    if(correction)for(let i=0;i<frames.length;i++)correction[i]=shift[i]/100;
+    return input ? HarmonyVoice.shiftLead(input,rate,analysis,shift,reference) : null;
   }
 
   // Follow the singer's local dynamics over each line, separating breaths

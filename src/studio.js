@@ -112,8 +112,13 @@ function showStyle(){
   $('key').value=project.key;
   $('bloom').lastChild.textContent=project.linked?tr('Linked','协同合唱'):styleLabel.bloom;
 }
+// Bloom's pitch contour follows the audible lead. Keep tuned and original
+// backing tracks separate when switching modes, keys or linked slides.
+function arrangementId(mode,linked,tune,key){
+  return mode+(linked?'+':'')+(mode==='bloom'&&!tune?'-':'')+key;
+}
 async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind='示例',key='auto',mix,score,
-  authored=score,chartMix,mode=score?'chart':'bloom',tune=mode==='bloom',keep=false,linked=false}={}) {
+  authored=score,chartMix,mode=score?'chart':'bloom',tune=false,keep=false,linked=false}={}) {
   if(busy)return;
   const prior=project;
   $('loadIssue').hidden=true;
@@ -128,17 +133,16 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
     if(csv)kind='曲线试听';
     const versions=keep?prior.versions:new Map();
     const cache=keep?prior.cache:new Map();
-    const variant=mode+(linked?'+':'');
-    let result=cache.get(variant+key);
+    let result=cache.get(arrangementId(mode,linked,tune,key));
     if(!result){
       const analysis=keep?leadAnalysis(prior):null;
-      result=await runWorker({samples,key,score,mode,linked,analysis,normalized:kind==='作品'});
-      if(keep)Object.assign(result,{frames:prior.frames,hop:prior.hop,raw:prior.raw,spectrum:prior.spectrum});
+      result=await runWorker({samples,key,score,mode,linked,tune,analysis,deferTuning:true,normalized:kind==='作品'});
+      if(keep)Object.assign(result,{planning:prior.planning??result.planning,frames:prior.frames,hop:prior.hop,raw:prior.raw,spectrum:prior.spectrum});
       else{
         result.spectrum=spectrumPlane(result.image);
         delete result.image;
       }
-      remember(cache,variant+result.key,result);
+      remember(cache,arrangementId(mode,linked,tune,result.key),result);
     }
     const all=audibleTracks({...result,tune});
     const tracks=speed===1?all:(await runWorker({tracks:all,speed})).tracks;
@@ -148,6 +152,8 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
     if(changing)versions.set(prior.mode,{mix:player.mix,initial:prior.initial,tune:prior.tune,linked:prior.linked});
     const saved=versions.get(mode);
     player.mix=mix||saved?.mix||(mode==='chart'&&chartMix?structuredClone(chartMix):freshMix(mode));
+    const guarded=!keep && !mix && !score && result.caution;
+    if(guarded)player.mix.on=[true,false,true,false,false,false];
     if(!keep){
       focusTrack=1;player.loop=null;scrollpane.scrollLeft=0;
       player.offset=0;hint();
@@ -165,9 +171,10 @@ async function openProject({source,title=tr('Summer Echoes','夏夜回声'),kind
     fillBars();drawSelection();updateMix();layout();
     if(ghost)await revealTake(ghost);
     if(keep) hint(styleLabel[mode]+' · '+keyName(result.key)+' · '+project.chords.length+tr(project.chords.length===1?' chord':' chords',' 段和弦'));
-    else if(kind==='录音')hint(tr('Five harmonies ready · ','已生成五个声部 · ')+keyName(result.key)+tr(' · Press Space to play',' · 空格播放'));
+    else if(guarded)toast(tr('Uncertain pitch. Start with Lead + Mid, or try an isolated vocal. Other parts remain available.','音高不够稳定，先听主唱与中声部。可手动打开其他轨，或换一段清唱。'));
+    else if(kind==='录音')hint(tr('Arrangement ready · ','编配完成 · ')+keyName(result.key)+tr(' · Press Space to play',' · 空格播放'));
     else if(kind==='曲线试听')toast(tr('This preview uses synthesized notes. The pitch contour contains no recorded voice.','已按曲线合成示范音，不包含原始人声。'));
-    else if(kind!=='示例' && kind!=='作品')toast(result.voiced/result.duration<.16?tr('Very little singing detected. Try a clearer solo vocal.','有声片段较少，请检查原唱或尝试更清晰的清唱。'):tr('Five harmonies ready · ','五个和声声部已生成 · ')+keyName(result.key));
+    else if(kind!=='示例' && kind!=='作品')toast(result.voiced/result.duration<.16?tr('Very little singing detected. Try a clearer solo vocal.','有声片段较少，请检查原唱或尝试更清晰的清唱。'):tr('Arrangement ready · ','编配完成 · ')+keyName(result.key));
   }catch(err){
     if(takeSession){takeError(takeSession,err.message);}
     else if(prior){
@@ -290,7 +297,7 @@ function menu() {
         <button id="original" aria-pressed="${!project.linked}">${tr('Original','原版')}</button>
         <button id="linked" aria-pressed="${project.linked}">${tr('Linked','协同')}</button>
       </div></div>
-      <p>${tr('Linked follows the lead’s slides in unison and octaves while keeping other held notes steady. Press H during playback to compare.','协同让同音与八度跟随主唱的滑音，其他长音保持平稳。播放时按 H 原位对比。')}</p>
+      <p>${tr('Linked lets the mid and high parts follow more of the lead’s slides. Press H during playback to compare.','协同让中、高声部更多地跟随主唱滑音。播放时按 H 原位对比。')}</p>
     </div>
     <div class="footbuttons compact"><button class="outline" id="combo13">01 ＋ 03</button><button class="outline" id="combo24">02 ＋ 04</button><button class="outline" id="combo0">${tr('Reset mix','还原混音')}</button></div>
     <p>${tr('Each pair includes the lead. Mute the first row to hear just the harmonies. Press 1–5 to toggle harmonies, 0 for the lead and Space to play or pause.','组合会保留主旋律。想听纯和声，关掉第一行即可。数字键 1 到 5 切换和声，0 切换主旋律，空格播放或暂停。')}</p>
@@ -324,10 +331,10 @@ for(const key of ['auto',...['maj','min'].flatMap(mode=>roots.map((_,i)=>i+':'+m
 }
 function nextTake(){
   if(!project || project.mode==='chart')return {};
-  const {mode,tune,linked}=project;
-  return {mode,tune,linked};
+  const {mode,linked}=project;
+  return {mode,tune:false,linked};
 }
-function leadAnalysis(p){return {frames:p.frames,notes:p.notes[0],hop:p.hop};}
+function leadAnalysis(p){return {frames:p.frames,planning:p.planning,hop:p.hop};}
 function remember(cache,id,data){
   if(data.duration>24)return;
   cache.set(id,data);
@@ -335,19 +342,19 @@ function remember(cache,id,data){
 }
 async function compareSlides(){
   if(busy || project.mode!=='bloom')return;
-  const p=project,linked=!p.linked, id=(linked?'bloom+':'bloom')+p.key;
+  const p=project,linked=!p.linked, id=arrangementId('bloom',linked,p.tune,p.key);
   busy=true;
   $('studio').inert=true;
   try{
     let changed=p.cache.get(id);
     if(!changed){
       hint(tr('Adjusting middle and high parts…','正在调整中高声部…'));
-      const pair={key:p.key,chords:p.chords,parts:p.notes.slice(1)};
-      const result=await runWorker({mode:'bloom',linked,analysis:leadAnalysis(p),pair,samples:p.raw});
-      const {key,notes,chords,raw,spectrum,duration,voiced,frames,hop,tuned}=p;
+      const pair={key:p.key,guide:p.notes[0],chords:p.chords,parts:p.notes.slice(1)};
+      const result=await runWorker({mode:'bloom',linked,tune:p.tune,analysis:{frames:p.frames,hop:p.hop},pair,samples:p.raw});
+      const {key,notes,chords,raw,spectrum,duration,voiced,frames,hop,tuned,caution}=p;
       const tracks=p.tracks.slice();
       tracks.splice(2,2,...result.tracks);
-      changed={key,notes,chords,raw,spectrum,duration,voiced,frames,hop,tuned,tracks};
+      changed={planning:p.planning,key,notes,chords,raw,spectrum,duration,voiced,frames,hop,tuned,tracks,caution};
       remember(p.cache,id,changed);
     }
     let tracks=changed.tracks.slice(2,4);
@@ -365,7 +372,7 @@ function switchStyle(mode,key=project.autoKey){
   const {authored,title,kind,raw,chartMix}=project;
   const saved=mode===project.mode?project:project.versions.get(mode);
   const linked=saved?.linked??false;
-  const tune=saved?.tune??(mode==='bloom');
+  const tune=saved?.tune??false;
   const score=mode==='chart'?authored:undefined;
   if(mode==='chart'&&!score)return;
   openProject({source:raw,title,kind,score,authored,chartMix,tune,mode,linked,
@@ -378,6 +385,12 @@ for(const id of Object.keys(styleLabel))$(id).onclick=()=>{
 $('key').onchange=e=>switchStyle(project.mode==='chart'?'bloom':project.mode,e.target.value);
 $('tune').onclick=async()=>{
   const next=!project.tune, playing=player.playing;
+  if(project.mode==='bloom'){
+    const {raw,title,kind,key,authored,chartMix,linked}=project;
+    await openProject({source:raw,title,kind,key,authored,chartMix,linked,mode:'bloom',
+      tune:next,keep:true,mix:{...player.mix,raw:false}});
+    return;
+  }
   const track=next?project.tuned:project.tracks[0];
   player.pause();updatePlay();
   try{
@@ -601,7 +614,7 @@ function download(blob,ext,title=project.title){
 function scopeData(){
   const {title,key,duration,frames,notes,chords}=project;
   return {
-    schema:'vocal-scope/harmony-1',title,duration,key,mode:project.mode,tune:project.tune,linked:project.linked,sampleRate:RATE,timeUnit:'s',pitchUnit:'midi',
+    schema:'vocal-scope/harmony-1',engine:'0.2.0',caution:project.caution,title,duration,key,mode:project.mode,tune:project.tune,linked:project.linked,sampleRate:RATE,timeUnit:'s',pitchUnit:'midi',
     phrases:phraseGroups(notes[0]),chords,mix:player.mix,tracks:names.map((name,i)=>({name,notes:notes[i]})),frames
   };
 }

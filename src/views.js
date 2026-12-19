@@ -81,8 +81,8 @@ function describeView(){
   $('graphicInfo').textContent=(isDisc()
     ?tr('Clockwise from the top. Each ring shows the relative level of one voice, from the lead inward.',
       '从十二点顺时针读取，由外向内与声部顺序一致。每环表示同一轨内的相对强弱。')
-    :tr('Time runs left to right. Higher notes sit higher. Breaks mark rests.',
-      '从左到右按时间排列，音越高位置越高，休止处断开。'))+
+    :tr('Score contour, left to right. Solo a voice in Mix & tracks for its measured dry pitch.',
+      '光带展示编配音符。打开混音与轨道，独听某一轨可看原速干声实测音高。'))+
     tr(' Use the seek slider to move.','可用播放进度条定位。');
 }
 function setView(view){

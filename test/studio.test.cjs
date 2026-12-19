@@ -44,3 +44,42 @@ test('silent input returns localized guidance', () => {
     assert.match(error,locale==='en'?/silent/:/几乎没有声音/);
   }
 });
+
+test('cached Bloom, linked slides and the tuning switch follow the same audible lead', () => {
+  const samples=Float32Array.from({length:96000},(_,i)=>.38*Math.sin(i*2*Math.PI*266/48000));
+  const base={mode:'bloom',key:'0:maj',samples,normalized:true};
+  const tuned=render(base);
+  const analysis={frames:tuned.frames,hop:tuned.hop,notes:tuned.notes[0]};
+  const dry=render({...base,analysis:structuredClone(analysis),tune:false});
+  assert.deepEqual(dry.notes,tuned.notes);
+  assert.deepEqual(dry.tracks[0],tuned.tracks[0]);
+  assert.deepEqual(dry.tuned,tuned.tuned);
+  assert.ok(!Buffer.from(dry.tracks[2].buffer).equals(Buffer.from(tuned.tracks[2].buffer)));
+  const pair={key:dry.key,chords:dry.chords,parts:dry.notes.slice(1)};
+  for(const tune of [false,true]){
+    const linked={...base,linked:true,tune};
+    const full=render(linked);
+    const partial=render({...linked,pair,analysis:structuredClone(analysis)});
+    assert.deepEqual(partial.tracks,full.tracks.slice(2,4));
+  }
+});
+
+test('Bloom reuses the aligned analysis across keys and lazy tuning on a padded take',()=>{
+  const samples=Float32Array.from({length:96000},(_,i)=>i<240?.0009*Math.cos(i):
+    .34*Math.sin((i-240)*Math.PI*2*(i<48000?266:297)/48000));
+  const base={mode:'bloom',samples,normalized:true,deferTuning:true};
+  const dry=render({...base,tune:false,key:'0:maj'});
+  assert.equal(dry.tuned,null);
+  assert.ok(dry.planning.offset>0);
+  const {frames,hop,planning}=dry;
+  const reuse={...base,tune:true,key:'2:maj',linked:true};
+  const a=render({...reuse,analysis:structuredClone({frames,hop,planning})});
+  const b=render(reuse);
+  assert.deepEqual(a.notes,b.notes);
+  assert.deepEqual(a.tracks,b.tracks);
+  assert.deepEqual(a.tuned,b.tuned);
+  assert.deepEqual(a.tracks[0],dry.tracks[0]);
+  const pair={key:a.key,guide:a.notes[0],parts:a.notes.slice(1),chords:a.chords};
+  const partial=render({...reuse,analysis:structuredClone({frames,hop}),pair});
+  assert.deepEqual(partial.tracks,a.tracks.slice(2,4));
+});

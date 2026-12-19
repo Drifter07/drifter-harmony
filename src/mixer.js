@@ -14,7 +14,7 @@ const pan=(mix,i)=>mix.solo>=0||i===6 ? 0 : PAN[i]*(mix.width??72)*.01;
 const tail=1.75;
 const roomMix=mix=>mix.raw||mix.solo>=0?0:(mix.room??30)/100;
 const freshMix=mode=>mode==='bloom'?
-  {on:Array(6).fill(true),level:[92,58,44,40,27,35],solo:-1,harmony:84,room:35,width:86,raw:false}:
+  {on:Array(6).fill(true),level:[92,39,51,35,17,23],solo:-1,harmony:70,room:18,width:76,raw:false}:
   {on:[true,true,true,true,false,false],level:[89,39,43,37,22,28],solo:-1,harmony:72,room:28,width:74,raw:false};
 const limit=x=>Math.abs(x)<=.70?x:Math.sign(x)*(.70+.22*Math.tanh((Math.abs(x)-.70)/.22));
 

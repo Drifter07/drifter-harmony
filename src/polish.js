@@ -31,6 +31,10 @@
       x[i]*=a[1]+u*(b[1]-a[1]);
     }
   }
+  // Interpolate the compressor curve at 1/1024 of the reference level.
+  // Use the original formula above the table instead of clipping loud inputs.
+  const curves=[-.135,-.16].map(exponent=>Float64Array.from({length:4097},
+    (_,i)=>(.24+.76*(i/1024)**2)**exponent));
   function finish(x, rate, analysis, index, gainPoints) {
     const lead=index===0;
     filter(x,rate,'hp',lead?68:[0,49,78,110,135,95][index],.71);
@@ -46,6 +50,7 @@
     const first=analysis.notes[0].start, last=analysis.notes.at(-1).end;
     const levels=analysis.levels;
     const reference=clamp(levels[Math.floor(levels.length*.7)]||.1,.02,.3);
+    const curve=curves[lead?0:1], scale=1024/reference;
     let rms=0,level=1,low=0,high=0;
     const attack=1-Math.exp(-1/(rate*.014)), release=1-Math.exp(-1/(rate*.14));
     const sibilance=1-Math.exp(-tau*4800/rate);
@@ -53,8 +58,9 @@
       const t=i/rate;
       const y=x[i],power=y*y;
       rms+=(power-rms)*(power>rms?attack:release);
-      const rel=Math.sqrt(rms)/reference;
-      const desired=(.24+.76*rel*rel)**(lead?-.135:-.16);
+      const at=Math.sqrt(rms)*scale, j=Math.floor(at);
+      const desired=j<4096 ? curve[j]+(at-j)*(curve[j+1]-curve[j])
+        : (.24+.76*(at/1024)**2)**(lead?-.135:-.16);
       level+=(desired-level)*(desired<level?attack:release);
       low+=sibilance*(y-low);
       high+=((y-low)**2-high)*attack;

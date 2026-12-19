@@ -72,19 +72,22 @@ self.onmessage = ({ data }) => {
     const voiced = analysis.notes.reduce((t,n)=>t+n.end-n.start,0);
     if (voiced < .16) throw Error(tr('No stable pitch detected. Try singing or humming in a quieter room.','没听清稳定的音高。请在安静的地方清唱，或试一段持续的哼唱。'));
     const bloom=data.mode==='bloom'&&!data.score;
-    const planner=bloom?HarmonyExpressive:HarmonyArrange;
     const requested=data.pair?.key || data.key || 'auto';
-    const center=bloom && requested==='auto'?HarmonyArrange.guessKey(analysis.notes):requested;
-    const guide=bloom?planner.guide(analysis,center):analysis.notes;
-    const {key,chords,parts}=data.pair||data.score||planner.arrange(guide,center);
+    const plan=bloom?HarmonyExpressive.score(samples,RATE,analysis,requested,data.pair)
+        :data.score||HarmonyArrange.arrange(analysis.notes,requested);
+    const {key,chords,parts}=plan;
+    const guide=bloom?plan.guide:analysis.notes;
     analysis.guide=bloom?guide:null;
     analysis.levels=analysis.frames.filter(f=>f.midi!=null).map(f=>f.rms).sort((a,b)=>a-b);
     // A slide comparison shares the exact score, lead, bass, responses and mix.
     const pair=data.pair;
     const leadEnv=bloom&&!pair?HarmonyPhrasing.dynamics(analysis,0):data.score?.envelopes?.[0];
     const tracks = pair?[]:[HarmonyPolish.finish(samples.slice(),RATE,analysis,0,leadEnv)];
-    if(bloom)analysis.correction=new Float32Array(analysis.frames.length);
-    const tuned=HarmonyPhrasing.retune(tracks[0],RATE,analysis);
+    analysis.correction=bloom && data.tune!==false ? new Float32Array(analysis.frames.length) : null;
+    // Bloom rebuilds the accompaniment when tuning is enabled. Defer the
+    // unused full-length pitch shift until then. Close switches in place.
+    const defer=bloom && data.tune===false && (data.deferTuning || pair);
+    const tuned=defer ? null : HarmonyPhrasing.retune(tracks[0],RATE,analysis,samples);
     parts.forEach((notes, i) => {
       if(pair && i!==1 && i!==2)return;
       if(!pair)self.postMessage({progress:i+1});
@@ -100,7 +103,7 @@ self.onmessage = ({ data }) => {
     });
     const transfers=tracks.map(x=>x.buffer);
     if(pair){self.postMessage({tracks},transfers);return;}
-    const result={key,chords,notes:[guide,...parts],tracks,tuned,duration:samples.length/RATE,voiced};
+    const result={caution:HarmonyPitch.caution(analysis.frames),key,chords,notes:[guide,...parts],tracks,tuned,duration:samples.length/RATE,voiced};
     if(!data.analysis){
       result.image=spectrum(samples);
       result.raw=samples;
@@ -108,7 +111,9 @@ self.onmessage = ({ data }) => {
       result.hop=analysis.hop;
       transfers.push(samples.buffer,result.image.pixels.buffer);
     }
-    self.postMessage(result,[...transfers,tuned.buffer]);
+    if(!data.analysis?.planning)result.planning=analysis.planning;
+    if(tuned)transfers.push(tuned.buffer);
+    self.postMessage(result,transfers);
   } catch (err) {
     self.postMessage({error:err.message});
   }
