@@ -186,5 +186,21 @@
 <script type="application/json" id="embedded"></script>
 <script type="text/plain" id="worker"><!-- worker --></script>
 <script><!-- client --></script>
+<!-- Keep this after the client so exported HTML is captured before analytics loads. -->
+<script>
+  (function () {
+    if (location.origin !== 'https://harmony.driftersound.com') return;
+    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+    window.va('beforeSend', function (event) {
+      // Only report the page path. Drop query parameters and fragments.
+      event.url = event.url.split(/[?#]/, 1)[0];
+      return event;
+    });
+    var script = document.createElement('script');
+    script.async = true;
+    script.src = '/_vercel/insights/script.js';
+    document.head.appendChild(script);
+  })();
+</script>
 </body>
 </html>
